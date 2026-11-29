@@ -66,7 +66,10 @@ export interface EpisodePart {
   coverHookMy: string;
   coverHookEn: string;
   durationLabel: string; // e.g., "03:00 (180s)"
-  sourceTimeRange: string; // e.g., "00:00 – 03:00"
+  sourceTimeRange: string; // e.g., "00:00 – 03:00" or "01:00:00 – 01:03:00"
+  sourceStartSec?: number; // exact start second in source movie file
+  sourceEndSec?: number; // exact end second in source movie file
+  clipDurationSec?: number; // duration of this cut part in seconds (e.g., 180)
   visualKey: VisualKey;
   tiktokFrameSize: string; // "1080 × 1920 (9:16 Vertical)"
   youtubeFrameSize: string; // "3840 × 2160 (16:9 4K UHD)"
@@ -96,6 +99,10 @@ export interface RecutProjectData {
   activePartNumber?: number;
   activePartLabelMy?: string;
   activePartLabelEn?: string;
+  activePartStartSec?: number;
+  activePartEndSec?: number;
+  partDurationMin?: number;
+  sourceVideoDurationSec?: number;
   episodes?: EpisodePart[];
 }
 
@@ -124,6 +131,40 @@ export function toMyanmarNumber(num: number): string {
       return code >= 0 && code <= 9 ? MYANMAR_DIGITS[code] : ch;
     })
     .join('');
+}
+
+/**
+ * Formats seconds into MM:SS or HH:MM:SS (when >= 1 hour or forceHours is true)
+ */
+export function formatCinemaTimecode(
+  totalSeconds: number,
+  forceHours = false
+): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hrs > 0 || forceHours) {
+    return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
+/**
+ * Formats total seconds into natural Myanmar + English duration description
+ * e.g. "01:15:20 (၁ နာရီ ၁၅ မိနစ် ၂၀ စက္ကန့်)"
+ */
+export function formatDurationHumanMy(totalSeconds: number): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const parts: string[] = [];
+  if (hrs > 0) parts.push(`${toMyanmarNumber(hrs)} နာရီ`);
+  if (mins > 0) parts.push(`${toMyanmarNumber(mins)} မိနစ်`);
+  if (secs > 0 || parts.length === 0) parts.push(`${toMyanmarNumber(secs)} စက္ကန့်`);
+  return `${formatCinemaTimecode(safe, hrs > 0)} (${parts.join(' ')})`;
 }
 
 export const APP_LOGO_IMAGE = logoEmblemUrl;
@@ -453,6 +494,260 @@ export const INITIAL_EPISODES: EpisodePart[] = [
     ],
   },
 ];
+
+/**
+ * Automatically calculates how many episode parts a movie of `totalVideoDurationSec`
+ * should be split into given `partDurationMin` (e.g. 1 hour = 3600s at 3 min/part = 20 parts).
+ */
+export function calculateAutoPartCount(
+  totalVideoDurationSec: number,
+  partDurationMin = 3
+): number {
+  const cutSec = Math.max(30, Math.round((partDurationMin || 3) * 60));
+  if (!totalVideoDurationSec || !Number.isFinite(totalVideoDurationSec) || totalVideoDurationSec <= 0) {
+    return INITIAL_EPISODES.length;
+  }
+  if (totalVideoDurationSec <= cutSec) {
+    return 1;
+  }
+  const fullParts = Math.floor(totalVideoDurationSec / cutSec);
+  const remainderSec = totalVideoDurationSec - fullParts * cutSec;
+  // If remainder is at least 15 seconds, create a final part for it; otherwise merge into last part
+  return remainderSec >= 15 ? fullParts + 1 : Math.max(1, fullParts);
+}
+
+/**
+ * Generates sequential EpisodePart objects for any movie duration (including 1hr, 2hr, 3hr+ feature films)
+ * with exact sourceStartSec, sourceEndSec, full-duration scenes, and continuous bilingual subtitles.
+ */
+export function buildEpisodePartsForMovie(params: {
+  movieTitle: string;
+  partDurationMin: number;
+  sourceVideoDurationSec: number;
+  overridePartCount?: number;
+  aiRawOverrides?: Record<string, unknown>[];
+}): EpisodePart[] {
+  const {
+    movieTitle,
+    partDurationMin = 3,
+    sourceVideoDurationSec = 0,
+    overridePartCount,
+    aiRawOverrides = [],
+  } = params;
+
+  const cleanTitle = cleanDisplayMovieTitle(movieTitle) || 'Movie Recut';
+  const cutSec = Math.max(30, Math.round(partDurationMin * 60));
+  const hasRealVideo =
+    sourceVideoDurationSec > 0 && Number.isFinite(sourceVideoDurationSec);
+  const autoCount = calculateAutoPartCount(sourceVideoDurationSec, partDurationMin);
+  const totalCount = Math.max(
+    1,
+    Math.floor(overridePartCount && overridePartCount >= 1 ? overridePartCount : autoCount)
+  );
+  const forceHoursFormat = hasRealVideo && sourceVideoDurationSec >= 3600;
+  const visualKeys: VisualKey[] = ['noir', 'pagoda', 'alley', 'scifi'];
+  const pad = (n: number) => String(n).padStart(2, '0');
+
+  const bilingualNarrativeTemplates = [
+    {
+      speaker: 'Narrator',
+      my: 'ဒီအပိုင်းမှာတော့ ဘယ်သူမှ မထင်မှတ်ထားတဲ့ အဖြစ်အပျက်တစ်ခု စတင်ပေါ်ပေါက်လာခဲ့ပါတယ်။',
+      en: 'In this segment, an unexpected turn of events begins to unfold.',
+    },
+    {
+      speaker: 'Lead Character',
+      my: 'ဒီလျှို့ဝှက်ချက်ရဲ့ နောက်ကွယ်မှာ ဘယ်သူတွေ ရှိနေလဲဆိုတာ အခုချက်ချင်း ဖော်ထုတ်ရမယ်။',
+      en: 'We must uncover who is truly behind this conspiracy right now.',
+    },
+    {
+      speaker: 'Narrator',
+      my: 'အချိန်က တဖြည်းဖြည်း ကုန်ဆုံးလာသလို အန္တရာယ်ကလည်း ပိုမိုနီးကပ်လာခဲ့ပြီ။',
+      en: 'As time runs out, the danger closes in from every direction.',
+    },
+    {
+      speaker: 'Supporting Lead',
+      my: 'သက်သေခံအချက်အလက် အားလုံးက ဒီနေရာတစ်ခုတည်းကိုပဲ ညွှန်ပြနေတယ်။',
+      en: 'Every single piece of evidence points directly to this location.',
+    },
+    {
+      speaker: 'Narrator',
+      my: 'သူတို့ရဲ့ ဆုံးဖြတ်ချက်တစ်ချက်က အားလုံးရဲ့ ကံကြမ္မာကို ပြောင်းလဲသွားစေခဲ့တယ်။',
+      en: 'One decisive move alters the fate of everyone involved.',
+    },
+    {
+      speaker: 'Lead Character',
+      my: 'နောက်ဆုတ်လို့ မရတော့ဘူး၊ အမှန်တရားပေါ်တဲ့အထိ ဆက်သွားကြမယ်။',
+      en: 'There is no turning back now—we press on until the truth is exposed.',
+    },
+  ];
+
+  return Array.from({ length: totalCount }, (_, idx) => {
+    const pNum = idx + 1;
+    const myNum = toMyanmarNumber(pNum);
+    const rawOverride = aiRawOverrides[idx];
+    const template = INITIAL_EPISODES[idx % INITIAL_EPISODES.length];
+    const vKey = (
+      rawOverride && visualKeys.includes(rawOverride.visualKey as VisualKey)
+        ? rawOverride.visualKey
+        : visualKeys[idx % visualKeys.length]
+    ) as VisualKey;
+
+    let startSec = idx * cutSec;
+    let endSec = (idx + 1) * cutSec;
+
+    if (hasRealVideo) {
+      if (idx * cutSec < sourceVideoDurationSec) {
+        startSec = idx * cutSec;
+        if (idx === totalCount - 1 && totalCount === autoCount) {
+          endSec = Math.round(sourceVideoDurationSec);
+        } else {
+          endSec = Math.min((idx + 1) * cutSec, Math.round(sourceVideoDurationSec));
+        }
+      } else {
+        // Fallback if user manually entered a part count much larger than duration / cutSec
+        const sliceSec = sourceVideoDurationSec / totalCount;
+        startSec = Math.round(idx * sliceSec);
+        endSec =
+          idx === totalCount - 1
+            ? Math.round(sourceVideoDurationSec)
+            : Math.round((idx + 1) * sliceSec);
+      }
+    }
+
+    const actualClipSec = Math.max(12, Math.round(endSec - startSec));
+    const actualClipMinLabel = formatCinemaTimecode(actualClipSec, false);
+    const sourceRangeLabel = `${formatCinemaTimecode(startSec, forceHoursFormat)} – ${formatCinemaTimecode(endSec, forceHoursFormat)}`;
+
+    // Build timeline scenes spanning the full episode clip duration (e.g., 180s for a 3-min cut)
+    const timelineSpanSec = hasRealVideo ? actualClipSec : 12;
+    const sceneCount = timelineSpanSec >= 60 ? 4 : 2;
+    const sceneStep = Number((timelineSpanSec / sceneCount).toFixed(1));
+
+    const scenes: SceneClip[] = Array.from({ length: sceneCount }, (__, sIdx) => {
+      const sStart = Number((sIdx * sceneStep).toFixed(1));
+      const sEnd =
+        sIdx === sceneCount - 1
+          ? timelineSpanSec
+          : Number(((sIdx + 1) * sceneStep).toFixed(1));
+      const motions: SceneClip['cameraMotion'][] = [
+        'zoom-in',
+        'pan-right',
+        'dramatic-push',
+        'zoom-out',
+      ];
+      return {
+        id: `ep${pNum}_sc${sIdx + 1}`,
+        title:
+          sIdx === 0
+            ? `01. [Intro Slate] အပိုင်း (${myNum}) Opening Hook`
+            : `${pad(sIdx + 1)}. အပိုင်း (${myNum}) Scene Cut #${sIdx + 1} (${formatCinemaTimecode(startSec + sStart)}–${formatCinemaTimecode(startSec + sEnd)})`,
+        startSec: sStart,
+        endSec: sEnd,
+        visualKey: visualKeys[(idx + sIdx) % visualKeys.length],
+        cameraMotion: motions[sIdx % motions.length],
+        aiNote:
+          sIdx === 0
+            ? 'Auto Intro Slate + Logo Watermark + Mirror Safe'
+            : 'Fair-Use Transform · 107% Dynamic Crop + Pitch Shift',
+        mirrorFlip: sIdx % 2 === 0,
+      };
+    });
+
+    // Build bilingual subtitles spanning the full episode duration
+    let subtitles: SubtitleCue[];
+    if (
+      rawOverride &&
+      Array.isArray(rawOverride.subtitles) &&
+      rawOverride.subtitles.length > 0 &&
+      !hasRealVideo
+    ) {
+      subtitles = rawOverride.subtitles as SubtitleCue[];
+    } else {
+      const cueCount = timelineSpanSec >= 60 ? Math.min(12, Math.max(6, Math.round(timelineSpanSec / 20))) : 3;
+      const cueDur = Number((timelineSpanSec / cueCount).toFixed(1));
+
+      subtitles = Array.from({ length: cueCount }, (__, cIdx) => {
+        const cStart = Number((cIdx * cueDur).toFixed(1));
+        const cEnd =
+          cIdx === cueCount - 1
+            ? timelineSpanSec
+            : Number(((cIdx + 1) * cueDur).toFixed(1));
+
+        if (cIdx === 0) {
+          return {
+            id: `ep${pNum}_sub1`,
+            startSec: cStart,
+            endSec: cEnd,
+            speaker: 'Narrator',
+            textMy: `အပိုင်း (${myNum}) — "${cleanTitle}" (${sourceRangeLabel}) ဇာတ်ဝင်ခန်း စတင်ပါပြီ။`,
+            textEn: `Part ${pNum} — "${cleanTitle}" (${sourceRangeLabel}) key sequence begins.`,
+          };
+        }
+
+        if (cIdx === cueCount - 1) {
+          return {
+            id: `ep${pNum}_sub${cIdx + 1}`,
+            startSec: cStart,
+            endSec: cEnd,
+            speaker: 'Narrator',
+            textMy:
+              pNum < totalCount
+                ? `နောက်ဆက်တွဲ အပိုင်း (${toMyanmarNumber(pNum + 1)}) ကို ဆက်လက်စောင့်မျှော် ကြည့်ရှုပါ။`
+                : `အပိုင်း (${myNum}) — "${cleanTitle}" ဇာတ်သိမ်းပိုင်း ပြီးဆုံးပါပြီ။`,
+            textEn:
+              pNum < totalCount
+                ? `Continue to Part ${pNum + 1} for the next dramatic chapter.`
+                : `Part ${pNum} Finale — "${cleanTitle}" concludes.`,
+          };
+        }
+
+        const tpl =
+          bilingualNarrativeTemplates[
+            (idx + cIdx) % bilingualNarrativeTemplates.length
+          ];
+        return {
+          id: `ep${pNum}_sub${cIdx + 1}`,
+          startSec: cStart,
+          endSec: cEnd,
+          speaker: tpl.speaker,
+          textMy: tpl.my,
+          textEn: tpl.en,
+        };
+      });
+    }
+
+    return {
+      partNumber: pNum,
+      partLabelMy:
+        (rawOverride?.partLabelMy as string) || `အပိုင်း (${myNum})`,
+      partLabelEn:
+        (rawOverride?.partLabelEn as string) || `PART ${pad(pNum)}`,
+      episodeTitleMy:
+        (rawOverride?.episodeTitleMy as string) ||
+        `${cleanTitle} — အပိုင်း (${myNum})`,
+      episodeTitleEn:
+        (rawOverride?.episodeTitleEn as string) ||
+        `${cleanTitle} (Part ${pNum})`,
+      coverHookMy:
+        (rawOverride?.coverHookMy as string) ||
+        `အပိုင်း (${myNum}) — ${template.coverHookMy}`,
+      coverHookEn:
+        (rawOverride?.coverHookEn as string) ||
+        `PART ${pNum}: ${template.coverHookEn}`,
+      durationLabel: `${actualClipMinLabel} (${Math.max(1, Math.round(actualClipSec / 60))} Min Auto-Cut)`,
+      sourceTimeRange: sourceRangeLabel,
+      sourceStartSec: startSec,
+      sourceEndSec: endSec,
+      clipDurationSec: actualClipSec,
+      visualKey: vKey,
+      tiktokFrameSize: '1080 × 1920 (9:16 Vertical)',
+      youtubeFrameSize: '3840 × 2160 (16:9 4K UHD)',
+      copyrightSafeApplied: true,
+      scenes,
+      subtitles,
+    };
+  });
+}
 
 export const INITIAL_PROJECTS: RecutProjectData[] = [
   {

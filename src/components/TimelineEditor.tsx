@@ -9,7 +9,7 @@ import {
   SkipForward,
   Volume2,
 } from 'lucide-react';
-import { RecutProjectData, SceneClip, VisualKey } from '../types';
+import { RecutProjectData, SceneClip, VisualKey, formatCinemaTimecode } from '../types';
 import {
   generateProjectAudioWaveform,
   snapTimeToNearestAudioPeak,
@@ -334,7 +334,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
             const sec = Math.round((totalDuration / 6) * i);
             return (
               <span key={i} className="relative z-10">
-                00:{String(sec).padStart(2, '0')}s
+                {formatCinemaTimecode(sec)}
               </span>
             );
           })}
@@ -355,7 +355,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
               V1 · Cinema Recut Clips (Scene Transitions Aligned with A1 Peaks)
             </span>
             <span className="font-mono tabular-nums">
-              Total {totalDuration.toFixed(1)}s · 24.00 fps
+              Total {formatCinemaTimecode(totalDuration)} ({totalDuration.toFixed(1)}s) · 24.00 fps
             </span>
           </div>
           <div

@@ -310,8 +310,45 @@ export const CloudOfflineExportPanel: React.FC<
         ? Math.max(...sourceProject.scenes.map((s) => s.endSec), 12)
         : 24;
 
+    const matchedEp = (sourceProject.episodes || []).find(
+      (e) =>
+        e.partLabelMy === partLabelMy ||
+        e.partNumber === (sourceProject.activePartNumber || 1)
+    );
+
+    const seekCustomVideoTo = (
+      vid: HTMLVideoElement,
+      targetSec: number
+    ): Promise<void> => {
+      return new Promise<void>((resolve) => {
+        const clamped = Math.max(
+          0,
+          Math.min(targetSec, Math.max(0, (vid.duration || targetSec) - 0.08))
+        );
+        if (Math.abs(vid.currentTime - clamped) < 0.04 && vid.readyState >= 2) {
+          resolve();
+          return;
+        }
+        let finished = false;
+        const done = () => {
+          if (finished) return;
+          finished = true;
+          vid.removeEventListener('seeked', done);
+          resolve();
+        };
+        vid.addEventListener('seeked', done);
+        setTimeout(done, 400);
+        try {
+          vid.currentTime = clamped;
+        } catch {
+          done();
+        }
+      });
+    };
+
     for (let step = 0; step <= totalSteps; step++) {
-      const simTime = (step / totalSteps) * totalDuration;
+      const ratio = step / totalSteps;
+      const simTime = ratio * totalDuration;
       const w = offscreenCanvas.width;
       const h = offscreenCanvas.height;
 
@@ -320,12 +357,19 @@ export const CloudOfflineExportPanel: React.FC<
         loadedCustomVid.readyState >= 2 &&
         loadedCustomVid.duration > 0
       ) {
-        try {
-          loadedCustomVid.currentTime =
-            (step / totalSteps) * Math.max(0.5, loadedCustomVid.duration - 0.1);
-        } catch {
-          // ignore seek error
-        }
+        const sliceStart =
+          matchedEp && typeof matchedEp.sourceStartSec === 'number'
+            ? matchedEp.sourceStartSec
+            : sourceProject.activePartStartSec || 0;
+        const sliceEnd =
+          matchedEp && typeof matchedEp.sourceEndSec === 'number'
+            ? Math.min(matchedEp.sourceEndSec, loadedCustomVid.duration)
+            : Math.min(
+                sourceProject.activePartEndSec || loadedCustomVid.duration,
+                loadedCustomVid.duration
+              );
+        const sliceSpan = Math.max(1, sliceEnd - sliceStart);
+        await seekCustomVideoTo(loadedCustomVid, sliceStart + ratio * sliceSpan);
       }
 
       const activeScene =

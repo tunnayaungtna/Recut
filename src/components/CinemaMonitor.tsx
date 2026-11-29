@@ -22,6 +22,7 @@ import {
   AspectRatioMode,
   DEFAULT_COPYRIGHT_SHIELD,
   cleanDisplayMovieTitle,
+  formatCinemaTimecode,
 } from '../types';
 import {
   drawCineCutLogoWatermark,
@@ -42,6 +43,7 @@ interface CinemaMonitorProps {
   customVideoName?: string | null;
   onUploadCustomVideo: (file: File) => void;
   onClearCustomVideo?: () => void;
+  onDetectedVideoDuration?: (durSec: number) => void;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
 }
 
@@ -59,6 +61,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
   customVideoName,
   onUploadCustomVideo,
   onClearCustomVideo,
+  onDetectedVideoDuration,
   canvasRef,
 }) => {
   const [isMuted, setIsMuted] = useState(false);
@@ -110,16 +113,29 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     });
   }, []);
 
-  // Calculate the mapped video playback timestamp for the current episode part
+  // Calculate exact 1:1 video playback timestamp for the current episode part
   const getMappedVideoTime = (timelineSec: number, vidDur: number): number => {
+    const activeEp = (project.episodes || []).find(
+      (e) => e.partNumber === (project.activePartNumber || 1)
+    );
+    if (
+      activeEp &&
+      typeof activeEp.sourceStartSec === 'number' &&
+      typeof activeEp.sourceEndSec === 'number'
+    ) {
+      const start = activeEp.sourceStartSec;
+      const end =
+        vidDur && Number.isFinite(vidDur) && vidDur > 0
+          ? Math.min(activeEp.sourceEndSec, vidDur)
+          : activeEp.sourceEndSec;
+      return Math.min(start + timelineSec, Math.max(start, end - 0.05));
+    }
+
     if (!vidDur || !Number.isFinite(vidDur) || vidDur <= 0) return timelineSec;
-    const totalParts = Math.max((project.episodes || []).length, 1);
+    const cutSec = Math.max(30, (project.partDurationMin || 3) * 60);
     const partIdx = Math.max((project.activePartNumber || 1) - 1, 0);
-    // Map each episode part to its corresponding slice of the uploaded video
-    const sliceDur = vidDur / totalParts;
-    const sliceStart = (partIdx % totalParts) * sliceDur;
-    const progressRatio = Math.min(Math.max(timelineSec / Math.max(totalDuration, 1), 0), 1);
-    return Math.min(sliceStart + progressRatio * sliceDur, Math.max(0, vidDur - 0.05));
+    const sliceStart = Math.min(partIdx * cutSec, Math.max(0, vidDur - cutSec));
+    return Math.min(sliceStart + timelineSec, Math.max(0, vidDur - 0.05));
   };
 
   // Sync custom uploaded video element with timeline currentTime & Copyright Shield speed ramp
@@ -129,10 +145,16 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     vid.muted = isMuted;
     vid.playbackRate = shield.enabled ? shield.speedCadenceRamp : 1.0;
 
-    const vidDur = vid.duration && Number.isFinite(vid.duration) ? vid.duration : uploadedVideoDuration;
+    const vidDur =
+      vid.duration && Number.isFinite(vid.duration)
+        ? vid.duration
+        : uploadedVideoDuration;
     const targetVideoSec = getMappedVideoTime(currentTime, vidDur);
 
-    if (Math.abs(vid.currentTime - targetVideoSec) > 0.4) {
+    // When playing natively, only re-seek if drift exceeds 1.5s (user scrubbed or switched parts)
+    // When paused, seek immediately on any 0.05s change for frame-accurate scrubbing
+    const driftThreshold = isPlaying ? 1.5 : 0.05;
+    if (Math.abs(vid.currentTime - targetVideoSec) > driftThreshold) {
       try {
         vid.currentTime = targetVideoSec;
       } catch {
@@ -153,6 +175,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     totalDuration,
     uploadedVideoDuration,
     project.activePartNumber,
+    project.partDurationMin,
     project.episodes,
     shield.enabled,
     shield.speedCadenceRamp,
@@ -572,10 +595,18 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
           playsInline
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
-            if (v.duration && Number.isFinite(v.duration)) {
+            if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
               setUploadedVideoDuration(v.duration);
+              onDetectedVideoDuration?.(v.duration);
             }
             setVideoReadyTick((t) => t + 1);
+          }}
+          onDurationChange={(e) => {
+            const v = e.currentTarget;
+            if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
+              setUploadedVideoDuration(v.duration);
+              onDetectedVideoDuration?.(v.duration);
+            }
           }}
           onLoadedData={() => setVideoReadyTick((t) => t + 1)}
           onCanPlay={() => setVideoReadyTick((t) => t + 1)}
@@ -636,12 +667,19 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
             )}
           </button>
 
-          <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums text-slate-300 pl-1">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono tabular-nums text-slate-300 pl-1">
             <span className="text-amber-400 font-semibold">
-              {currentTime.toFixed(1)}s
+              {formatCinemaTimecode(currentTime)} ({currentTime.toFixed(1)}s)
             </span>
             <span>/</span>
-            <span className="text-slate-500">{totalDuration.toFixed(1)}s</span>
+            <span className="text-slate-400">
+              {formatCinemaTimecode(totalDuration)} ({totalDuration.toFixed(0)}s)
+            </span>
+            {customVideoUrl && uploadedVideoDuration > 0 && (
+              <span className="ml-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-300 text-[11px]">
+                Movie: {formatCinemaTimecode(getMappedVideoTime(currentTime, uploadedVideoDuration), uploadedVideoDuration >= 3600)} / {formatCinemaTimecode(uploadedVideoDuration, uploadedVideoDuration >= 3600)}
+              </span>
+            )}
           </div>
         </div>
 
