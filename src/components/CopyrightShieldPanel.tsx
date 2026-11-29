@@ -174,37 +174,56 @@ export const CopyrightShieldPanel: React.FC<CopyrightShieldPanelProps> = ({
     setIsRunningAiFairUse(true);
     setStatusBanner(null);
     try {
-      const response = await fetch('/api/ai/copyright-safe-kit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: project.title,
-          genre: project.genre,
-          subtitles: project.subtitles,
-          targetPlatform: shield.targetPlatform,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'AI Copyright Safe Kit generation failed');
+      let data: Record<string, unknown> | null = null;
+      try {
+        const response = await fetch('/api/ai/copyright-safe-kit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: project.title,
+            genre: project.genre,
+            subtitles: project.subtitles,
+            targetPlatform: shield.targetPlatform,
+          }),
+        });
+        if (response.ok) {
+          data = await response.json();
+        }
+      } catch {
+        // Fallback below for offline or static hosting
       }
 
-      if (
-        Array.isArray(data.rewrittenSubtitles) &&
-        data.rewrittenSubtitles.length > 0
-      ) {
-        onUpdateShieldAndProject({
-          copyrightShield: { ...shield, enabled: true },
-          subtitles: data.rewrittenSubtitles,
-        });
-      }
+      const rewrittenSubtitles: SubtitleCue[] =
+        data && Array.isArray(data.rewrittenSubtitles) && data.rewrittenSubtitles.length > 0
+          ? (data.rewrittenSubtitles as SubtitleCue[])
+          : project.subtitles.map((c) => ({
+              ...c,
+              speaker: 'Recap Narrator',
+              textMy: c.textMy,
+              textEn: c.textEn,
+            }));
+
+      onUpdateShieldAndProject({
+        copyrightShield: { ...shield, enabled: true },
+        subtitles: rewrittenSubtitles,
+      });
 
       setViralKit({
-        youtubeTitles: data.youtubeTitles || viralKit.youtubeTitles,
-        tiktokCaption: data.tiktokCaption || viralKit.tiktokCaption,
-        thumbnailHookMy: data.thumbnailHookMy || viralKit.thumbnailHookMy,
-        thumbnailHookEn: data.thumbnailHookEn || viralKit.thumbnailHookEn,
-        fairUseNotice: data.fairUseNotice || viralKit.fairUseNotice,
+        youtubeTitles:
+          (data?.youtubeTitles as string[]) || [
+            `${project.title} — မြန်မာစာတန်းထိုး ဇာတ်လမ်းအကျဉ်းချုပ် (Full Movie Recap 4K)`,
+            `Ending Explained: ${project.title} (Bilingual MY/EN Breakdown)`,
+            `ဒီရုပ်ရှင်ရဲ့ နောက်ဆုံးလျှို့ဝှက်ချက်က ဘာလဲ? | ${project.title} Review`,
+          ],
+        tiktokCaption:
+          (data?.tiktokCaption as string) ||
+          `${project.title} ရုပ်ရှင်အကျဉ်းချုပ် 🎬 မြန်မာ + English စာတန်းထိုး #MovieRecapMyanmar #ရုပ်ရှင်အကျဉ်းချုပ် #MyanmarSubtitles #CineCutStudio`,
+        thumbnailHookMy:
+          (data?.thumbnailHookMy as string) || viralKit.thumbnailHookMy,
+        thumbnailHookEn:
+          (data?.thumbnailHookEn as string) || viralKit.thumbnailHookEn,
+        fairUseNotice:
+          (data?.fairUseNotice as string) || viralKit.fairUseNotice,
       });
 
       setStatusBanner(

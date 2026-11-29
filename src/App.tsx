@@ -36,6 +36,7 @@ import {
   DEFAULT_COPYRIGHT_SHIELD,
   APP_LOGO_IMAGE,
   cleanDisplayMovieTitle,
+  toMyanmarNumber,
 } from './types';
 import {
   getAllOfflineProjects,
@@ -70,6 +71,7 @@ import {
   Zap,
   Layers,
   Keyboard,
+  Upload,
 } from 'lucide-react';
 
 type ActiveWorkspaceTab =
@@ -98,6 +100,7 @@ export default function App() {
   const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
   const [customVideoUrl, setCustomVideoUrl] = useState<string | null>(null);
   const [customVideoName, setCustomVideoName] = useState<string | null>(null);
+  const [customVideoDuration, setCustomVideoDuration] = useState<number>(0);
 
   // Firebase Auth & Cloud Sync states
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -114,6 +117,7 @@ export default function App() {
   );
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const globalVideoInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];
@@ -587,7 +591,150 @@ export default function App() {
     setProjects((prev) => [newProj, ...prev]);
     setActiveProjectId(newId);
     setCurrentTime(0);
-    showNotice('Created new bilingual recut project.');
+    showNotice(
+      'ပရောဂျက်အသစ် ဖန်တီးပြီးပါပြီ။ "Video အသစ်ထည့်ရန်" ကိုနှိပ်၍ ဗီဒီယိုဖိုင် ရွေးချယ်နိုင်ပါသည်။'
+    );
+  };
+
+  // Upload any custom video file and automatically configure project title, scenes & episodes for recutting
+  const handleUploadCustomVideoFile = (file: File) => {
+    if (customVideoUrl) {
+      try {
+        URL.revokeObjectURL(customVideoUrl);
+      } catch {
+        // ignore
+      }
+    }
+
+    const url = URL.createObjectURL(file);
+    const cleanedTitle =
+      file.name
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[_-]+/g, ' ')
+        .trim() || 'Uploaded Movie Recut';
+
+    setCustomVideoUrl(url);
+    setCustomVideoName(file.name);
+    setCurrentTime(0);
+    setIsPlaying(false);
+
+    const formatMmSs = (sec: number) => {
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    };
+
+    const applyRecutForVideo = (detectedDurationSec: number) => {
+      const safeDur = detectedDurationSec > 0 ? detectedDurationSec : 180;
+      setCustomVideoDuration(safeDur);
+
+      const currentEps =
+        activeProject.episodes && activeProject.episodes.length > 0
+          ? activeProject.episodes
+          : INITIAL_EPISODES;
+      const partCount = currentEps.length;
+      const sliceSec = safeDur / Math.max(partCount, 1);
+
+      const updatedEpisodes: EpisodePart[] = currentEps.map((ep, idx) => {
+        const pNum = idx + 1;
+        const myNum = toMyanmarNumber(pNum);
+        const sStart = idx * sliceSec;
+        const sEnd = Math.min((idx + 1) * sliceSec, safeDur);
+        return {
+          ...ep,
+          partNumber: pNum,
+          partLabelMy: `အပိုင်း (${myNum})`,
+          partLabelEn: `PART ${String(pNum).padStart(2, '0')}`,
+          episodeTitleMy: `${cleanedTitle} — အပိုင်း (${myNum})`,
+          episodeTitleEn: `${cleanedTitle} (Part ${pNum})`,
+          sourceTimeRange: `${formatMmSs(sStart)} – ${formatMmSs(sEnd)}`,
+          subtitles: [
+            {
+              id: `vid_ep${pNum}_sub1`,
+              startSec: 0,
+              endSec: 4,
+              speaker: 'Narrator',
+              textMy: `အပိုင်း (${myNum}) — "${cleanedTitle}" ၏ အရေးကြီးဇာတ်ဝင်ခန်း စတင်ပါပြီ။`,
+              textEn: `Part ${pNum} — Key highlight sequence of "${cleanedTitle}" begins.`,
+            },
+            ep.subtitles[1] || {
+              id: `vid_ep${pNum}_sub2`,
+              startSec: 4,
+              endSec: 8,
+              speaker: 'Lead Character',
+              textMy: 'ဒီအဖြစ်အပျက်ရဲ့ နောက်ကွယ်က အမှန်တရားကို အခုချက်ချင်း ကြည့်ရှုကြရအောင်။',
+              textEn: 'Watch closely as the truth behind this confrontation unfolds.',
+            },
+            ep.subtitles[2] || {
+              id: `vid_ep${pNum}_sub3`,
+              startSec: 8,
+              endSec: 12,
+              speaker: 'Narrator',
+              textMy: `နောက်ဆက်တွဲ အပိုင်း (${toMyanmarNumber(pNum + 1)}) ကို ဆက်လက်စောင့်မျှော် ကြည့်ရှုပါ။`,
+              textEn: `Continue to Part ${pNum + 1} for the next dramatic twist.`,
+            },
+          ],
+        };
+      });
+
+      updateActiveProject((p) => ({
+        ...p,
+        title: cleanedTitle,
+        recutSummaryMy: `"${cleanedTitle}" (${file.name}) ကို အပိုင်း (${toMyanmarNumber(partCount)}) ပိုင်း အလိုအလျောက် ပိုင်းဖြတ်ပြီး မြန်မာ + English စာတန်းထိုးနှင့် Copyright Shield ထည့်သွင်းထားပါသည်။`,
+        recutSummaryEn: `Custom video "${file.name}" loaded and recut into ${partCount} copyright-safe bilingual episodes.`,
+        episodes: updatedEpisodes,
+        activePartNumber: 1,
+        activePartLabelMy: updatedEpisodes[0].partLabelMy,
+        activePartLabelEn: updatedEpisodes[0].partLabelEn,
+        scenes: updatedEpisodes[0].scenes,
+        subtitles: updatedEpisodes[0].subtitles,
+        copyrightShield: { ...DEFAULT_COPYRIGHT_SHIELD, enabled: true },
+      }));
+
+      showNotice(
+        `"${file.name}" (${formatMmSs(safeDur)}) ကို ထည့်သွင်းပြီး အပိုင်း (${toMyanmarNumber(partCount)}) ပိုင်း Auto-Recut ဖြတ်တောက်ပေးပြီးပါပြီ!`
+      );
+    };
+
+    // Probe real video duration
+    const probeVideo = document.createElement('video');
+    probeVideo.preload = 'metadata';
+    probeVideo.src = url;
+    let handled = false;
+    probeVideo.onloadedmetadata = () => {
+      if (handled) return;
+      handled = true;
+      const dur =
+        probeVideo.duration && Number.isFinite(probeVideo.duration)
+          ? probeVideo.duration
+          : 180;
+      applyRecutForVideo(dur);
+    };
+    probeVideo.onerror = () => {
+      if (handled) return;
+      handled = true;
+      applyRecutForVideo(180);
+    };
+    setTimeout(() => {
+      if (!handled) {
+        handled = true;
+        applyRecutForVideo(180);
+      }
+    }, 1500);
+  };
+
+  const handleClearCustomVideo = () => {
+    if (customVideoUrl) {
+      try {
+        URL.revokeObjectURL(customVideoUrl);
+      } catch {
+        // ignore
+      }
+    }
+    setCustomVideoUrl(null);
+    setCustomVideoName(null);
+    setCustomVideoDuration(0);
+    showNotice('ဖိုင်ကို ဖယ်ရှားပြီး မူလ နမူနာပရောဂျက်သို့ ပြန်လည်ပြောင်းလဲထားပါသည်။');
   };
 
   // Offline Vault handlers
@@ -852,6 +999,28 @@ export default function App() {
               <Plus className="w-3.5 h-3.5 text-amber-400" />
               New Recut
             </button>
+
+            <input
+              ref={globalVideoInputRef}
+              type="file"
+              accept="video/*,.mp4,.webm,.mov,.mkv,.avi,.m4v"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  handleUploadCustomVideoFile(file);
+                  e.target.value = '';
+                }
+              }}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => globalVideoInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 rounded-lg transition-colors whitespace-nowrap shrink-0 font-myanmar shadow"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Video အသစ်ထည့်ရန်
+            </button>
           </div>
 
           {/* Right Quick Actions: All-in-One 3-Min Auto-Cut + Copyright Shield + AI Lab + Offline + Cloud */}
@@ -968,6 +1137,14 @@ export default function App() {
           {activeTab === 'auto-episodes' && (
             <AutoEpisodeFactoryPanel
               project={activeProject}
+              customVideoUrl={customVideoUrl}
+              customVideoName={customVideoName}
+              customVideoDuration={customVideoDuration}
+              onUploadCustomVideo={handleUploadCustomVideoFile}
+              onClearCustomVideo={handleClearCustomVideo}
+              onUpdateMovieTitle={(newTitle) =>
+                updateActiveProject((p) => ({ ...p, title: newTitle }))
+              }
               onUpdateProjectEpisodesAndLoadPart={
                 handleLoadEpisodePartIntoMonitor
               }
@@ -998,13 +1175,9 @@ export default function App() {
                       handleInstantOneClickCopyrightShield
                     }
                     customVideoUrl={customVideoUrl}
-                    onUploadCustomVideo={(url, fileName) => {
-                      setCustomVideoUrl(url);
-                      setCustomVideoName(fileName);
-                      showNotice(
-                        `Loaded local footage "${fileName}" into monitor.`
-                      );
-                    }}
+                    customVideoName={customVideoName}
+                    onUploadCustomVideo={handleUploadCustomVideoFile}
+                    onClearCustomVideo={handleClearCustomVideo}
                     canvasRef={canvasRef}
                   />
                 </div>
@@ -1080,6 +1253,8 @@ export default function App() {
           {activeTab === 'ai-lab' && (
             <AiRecutLabPanel
               project={activeProject}
+              customVideoName={customVideoName}
+              onUploadCustomVideo={handleUploadCustomVideoFile}
               onApplyGeneratedRecut={(generated) => {
                 updateActiveProject((p) => ({
                   ...p,
@@ -1117,6 +1292,7 @@ export default function App() {
               onChangeResolution={(res: ExportResolution) =>
                 updateActiveProject((p) => ({ ...p, resolution: res }))
               }
+              customVideoUrl={customVideoUrl}
             />
           )}
         </main>

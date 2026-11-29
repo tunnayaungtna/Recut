@@ -75,6 +75,7 @@ interface CloudOfflineExportDrawerProps {
   onSelectProject: (proj: RecutProjectData) => void;
   onDeleteCloudProject: (projectId: string) => void;
   onChangeResolution: (res: ExportResolution) => void;
+  customVideoUrl?: string | null;
 }
 
 export const CloudOfflineExportPanel: React.FC<
@@ -94,6 +95,7 @@ export const CloudOfflineExportPanel: React.FC<
   onSelectProject,
   onDeleteCloudProject,
   onChangeResolution,
+  customVideoUrl,
 }) => {
   const [codecProfile, setCodecProfile] = useState<string>(
     'H.265 / HEVC 10-Bit Master'
@@ -221,7 +223,7 @@ export const CloudOfflineExportPanel: React.FC<
 
     onProgress(5, 'Loading Cinema Assets & Logo Watermark...');
 
-    // Preload scene images + official app logo
+    // Preload scene images + official app logo + custom uploaded video if present
     const loadedImgs: Record<string, HTMLImageElement> = {};
     let loadedLogo: HTMLImageElement | null = null;
 
@@ -250,6 +252,26 @@ export const CloudOfflineExportPanel: React.FC<
         lImg.onerror = () => resolve();
       }),
     ]);
+
+    const loadedCustomVid: HTMLVideoElement | null = customVideoUrl
+      ? await new Promise<HTMLVideoElement | null>((resolve) => {
+          const v = document.createElement('video');
+          v.src = customVideoUrl;
+          v.muted = true;
+          v.playsInline = true;
+          v.preload = 'auto';
+          let done = false;
+          const finish = (val: HTMLVideoElement | null) => {
+            if (!done) {
+              done = true;
+              resolve(val);
+            }
+          };
+          v.onloadeddata = () => finish(v);
+          v.onerror = () => finish(null);
+          setTimeout(() => finish(v.readyState >= 2 ? v : null), 2200);
+        })
+      : null;
 
     const activeLut =
       COLOR_LUTS.find((l) => l.id === sourceProject.colorLut) || COLOR_LUTS[0];
@@ -293,6 +315,19 @@ export const CloudOfflineExportPanel: React.FC<
       const w = offscreenCanvas.width;
       const h = offscreenCanvas.height;
 
+      if (
+        loadedCustomVid &&
+        loadedCustomVid.readyState >= 2 &&
+        loadedCustomVid.duration > 0
+      ) {
+        try {
+          loadedCustomVid.currentTime =
+            (step / totalSteps) * Math.max(0.5, loadedCustomVid.duration - 0.1);
+        } catch {
+          // ignore seek error
+        }
+      }
+
       const activeScene =
         sourceProject.scenes.find(
           (s) => simTime >= s.startSec && simTime <= s.endSec
@@ -312,7 +347,32 @@ export const CloudOfflineExportPanel: React.FC<
       }
 
       const img = activeScene ? loadedImgs[activeScene.visualKey] : null;
-      if (img) {
+      if (
+        loadedCustomVid &&
+        loadedCustomVid.readyState >= 2 &&
+        loadedCustomVid.videoWidth > 0
+      ) {
+        const zoomBase = antiCopyright ? 1.07 : 1.01;
+        const vidAspect =
+          loadedCustomVid.videoWidth / Math.max(loadedCustomVid.videoHeight, 1);
+        const canvasAspect = w / h;
+        let drawW = w * zoomBase;
+        let drawH = h * zoomBase;
+        if (canvasAspect < vidAspect) {
+          drawH = h * zoomBase;
+          drawW = drawH * vidAspect;
+        } else {
+          drawW = w * zoomBase;
+          drawH = drawW / vidAspect;
+        }
+        ctx.drawImage(
+          loadedCustomVid,
+          (w - drawW) / 2,
+          (h - drawH) / 2,
+          drawW,
+          drawH
+        );
+      } else if (img) {
         const progress =
           (simTime - activeScene.startSec) /
           Math.max(activeScene.endSec - activeScene.startSec, 1);

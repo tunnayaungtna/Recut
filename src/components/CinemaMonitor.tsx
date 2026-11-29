@@ -11,6 +11,8 @@ import {
   Languages,
   ShieldCheck,
   Layers,
+  CheckCircle2,
+  X,
 } from 'lucide-react';
 import {
   RecutProjectData,
@@ -37,7 +39,9 @@ interface CinemaMonitorProps {
   onLutChange: (lutId: string) => void;
   onQuickActivateCopyrightShield: () => void;
   customVideoUrl: string | null;
-  onUploadCustomVideo: (url: string, fileName: string) => void;
+  customVideoName?: string | null;
+  onUploadCustomVideo: (file: File) => void;
+  onClearCustomVideo?: () => void;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
 }
 
@@ -52,7 +56,9 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
   onLutChange,
   onQuickActivateCopyrightShield,
   customVideoUrl,
+  customVideoName,
   onUploadCustomVideo,
+  onClearCustomVideo,
   canvasRef,
 }) => {
   const [isMuted, setIsMuted] = useState(false);
@@ -61,6 +67,8 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
   const [autoIntroSlateEnabled, setAutoIntroSlateEnabled] =
     useState<boolean>(true);
   const [logoReadyTick, setLogoReadyTick] = useState<number>(0);
+  const [videoReadyTick, setVideoReadyTick] = useState<number>(0);
+  const [uploadedVideoDuration, setUploadedVideoDuration] = useState<number>(0);
 
   const loadedImagesRef = useRef<Record<string, HTMLImageElement>>({});
   const logoImgRef = useRef<HTMLImageElement | null>(null);
@@ -92,6 +100,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
         img.src = url;
         img.onload = () => {
           loadedImagesRef.current[key] = img;
+          setLogoReadyTick((t) => t + 1);
         };
       }
     });
@@ -101,15 +110,36 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     });
   }, []);
 
+  // Calculate the mapped video playback timestamp for the current episode part
+  const getMappedVideoTime = (timelineSec: number, vidDur: number): number => {
+    if (!vidDur || !Number.isFinite(vidDur) || vidDur <= 0) return timelineSec;
+    const totalParts = Math.max((project.episodes || []).length, 1);
+    const partIdx = Math.max((project.activePartNumber || 1) - 1, 0);
+    // Map each episode part to its corresponding slice of the uploaded video
+    const sliceDur = vidDur / totalParts;
+    const sliceStart = (partIdx % totalParts) * sliceDur;
+    const progressRatio = Math.min(Math.max(timelineSec / Math.max(totalDuration, 1), 0), 1);
+    return Math.min(sliceStart + progressRatio * sliceDur, Math.max(0, vidDur - 0.05));
+  };
+
   // Sync custom uploaded video element with timeline currentTime & Copyright Shield speed ramp
   useEffect(() => {
     const vid = videoElRef.current;
     if (!vid || !customVideoUrl) return;
     vid.muted = isMuted;
     vid.playbackRate = shield.enabled ? shield.speedCadenceRamp : 1.0;
-    if (Math.abs(vid.currentTime - currentTime) > 0.35) {
-      vid.currentTime = currentTime % (vid.duration || totalDuration);
+
+    const vidDur = vid.duration && Number.isFinite(vid.duration) ? vid.duration : uploadedVideoDuration;
+    const targetVideoSec = getMappedVideoTime(currentTime, vidDur);
+
+    if (Math.abs(vid.currentTime - targetVideoSec) > 0.4) {
+      try {
+        vid.currentTime = targetVideoSec;
+      } catch {
+        // ignore seek errors before metadata is ready
+      }
     }
+
     if (isPlaying && vid.paused) {
       vid.play().catch(() => {});
     } else if (!isPlaying && !vid.paused) {
@@ -121,11 +151,14 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     customVideoUrl,
     isMuted,
     totalDuration,
+    uploadedVideoDuration,
+    project.activePartNumber,
+    project.episodes,
     shield.enabled,
     shield.speedCadenceRamp,
   ]);
 
-  // Render clean cinema frame (scene + LUT + Anti-Copyright Visual Transforms + Auto Episode Intro Slate + Official Logo Watermark + Burned-in Myanmar/English Subtitles)
+  // Render clean cinema frame (uploaded video OR scene still + LUT + Anti-Copyright Visual Transforms + Auto Episode Intro Slate + Official Logo Watermark + Burned-in Myanmar/English Subtitles)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -164,8 +197,8 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     }
 
     const vid = videoElRef.current;
-    if (customVideoUrl && vid && vid.readyState >= 2) {
-      const vidRatio = (vid.videoWidth || 1280) / (vid.videoHeight || 720);
+    if (customVideoUrl && vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+      const vidRatio = vid.videoWidth / Math.max(vid.videoHeight, 1);
       const targetRatio = width / height;
       let drawW = width * zoomJitterFactor;
       let drawH = height * zoomJitterFactor;
@@ -237,7 +270,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     ctx.fillStyle = activeLut.tintOverlay;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle anti-hash cinema border (invisible to viewers, breaks edge macroblock matching)
+    // Subtle anti-hash cinema border
     if (shield.enabled && shield.ambientFrameBorder) {
       ctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
       ctx.lineWidth = 6;
@@ -276,7 +309,6 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
 
     // 2. AUTO EPISODE PART INTRO SLATE ("အပိုင်း (၁)") AT VIDEO START
     if (autoIntroSlateEnabled) {
-      // Clean Top-Left Episode Pill ("အပိုင်း (၁)")
       const badgeW = project.aspectRatio === '9:16' ? 140 : 150;
       const badgeH = 40;
       ctx.fillStyle = 'rgba(245, 158, 11, 0.94)';
@@ -290,7 +322,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
       ctx.textBaseline = 'middle';
       ctx.fillText(partLabelMy, 20 + badgeW / 2, 22 + badgeH / 2);
 
-      // Opening Intro Title Card during the first 3.5 seconds of the video (No "Director Recut" or technical tags)
+      // Opening Intro Title Card during the first 3.5 seconds of the video
       if (currentTime <= 3.5) {
         const bannerW = Math.min(width * 0.82, 680);
         const bannerH = project.aspectRatio === '9:16' ? 165 : 145;
@@ -390,6 +422,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     partLabelEn,
     cleanMovieTitle,
     logoReadyTick,
+    videoReadyTick,
     canvasRef,
     shield,
   ]);
@@ -397,15 +430,15 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
   const handleVideoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    onUploadCustomVideo(url, file.name);
+    onUploadCustomVideo(file);
+    e.target.value = '';
   };
 
   return (
     <div className="flex flex-col bg-[#111726] border border-slate-800/90 rounded-xl overflow-hidden shadow-2xl">
       {/* Monitor Top Control Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-800/80 bg-[#0D1320]">
-        <div className="flex items-center gap-2.5 text-xs text-slate-400">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
           <span className="font-semibold text-slate-100 flex items-center gap-1.5">
             <Film className="w-3.5 h-3.5 text-amber-400" />
             Program Monitor
@@ -414,8 +447,25 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
           <span className="font-myanmar text-amber-400 font-semibold">
             {partLabelMy}
           </span>
-          <span aria-hidden="true">·</span>
-          <span className="text-emerald-400">Logo Watermark ON</span>
+          {customVideoUrl && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-medium">
+                <CheckCircle2 className="w-3 h-3" />
+                {customVideoName || 'Custom Video Loaded'}
+                {onClearCustomVideo && (
+                  <button
+                    type="button"
+                    onClick={onClearCustomVideo}
+                    className="ml-1 text-slate-400 hover:text-rose-400"
+                    title="Unload custom video"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </span>
+            </>
+          )}
         </div>
 
         {/* Auto Intro Slate + Copyright Shield + Subtitles + Frame Ratio */}
@@ -499,16 +549,16 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/mp4,video/webm,video/quicktime"
+            accept="video/*,.mp4,.webm,.mov,.mkv,.avi,.m4v"
             onChange={handleVideoFileChange}
             className="hidden"
           />
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-slate-800/90 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0 font-myanmar"
           >
-            <Upload className="w-3.5 h-3.5 text-amber-400" />
-            Import Movie
+            <Upload className="w-3.5 h-3.5" />
+            Video အသစ်ထည့်ရန်
           </button>
         </div>
       </div>
@@ -518,8 +568,19 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
           ref={videoElRef}
           src={customVideoUrl}
           className="hidden"
+          preload="auto"
           playsInline
-          crossOrigin="anonymous"
+          onLoadedMetadata={(e) => {
+            const v = e.currentTarget;
+            if (v.duration && Number.isFinite(v.duration)) {
+              setUploadedVideoDuration(v.duration);
+            }
+            setVideoReadyTick((t) => t + 1);
+          }}
+          onLoadedData={() => setVideoReadyTick((t) => t + 1)}
+          onCanPlay={() => setVideoReadyTick((t) => t + 1)}
+          onSeeked={() => setVideoReadyTick((t) => t + 1)}
+          onTimeUpdate={() => setVideoReadyTick((t) => t + 1)}
         />
       )}
 
