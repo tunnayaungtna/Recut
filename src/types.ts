@@ -1,3 +1,9 @@
+import logoEmblemUrl from './assets/images/cinecut_studio_logo_emblem_1795932552018.jpg';
+import sceneNoirUrl from './assets/images/cinema_scene_noir_rain_1795930013496.jpg';
+import scenePagodaUrl from './assets/images/cinema_scene_golden_pagoda_1795930014900.jpg';
+import sceneScifiUrl from './assets/images/cinema_scene_scifi_horizon_1795930016236.jpg';
+import sceneAlleyUrl from './assets/images/cinema_scene_cyber_alley_1795930020899.jpg';
+
 export type VisualKey = 'noir' | 'pagoda' | 'scifi' | 'alley';
 
 export type SubtitleMode = 'bilingual' | 'myanmar' | 'english';
@@ -120,11 +126,19 @@ export function toMyanmarNumber(num: number): string {
     .join('');
 }
 
+export const APP_LOGO_IMAGE = logoEmblemUrl;
+
+export function cleanDisplayMovieTitle(rawTitle: string): string {
+  return rawTitle
+    .replace(/\s*[—–-]\s*(Director Recut|Heritage Recut|Movie Recut|Recut).*$/i, '')
+    .trim();
+}
+
 export const SCENE_IMAGES: Record<VisualKey, string> = {
-  noir: '/src/assets/images/cinema_scene_noir_rain_1795930013496.jpg',
-  pagoda: '/src/assets/images/cinema_scene_golden_pagoda_1795930014900.jpg',
-  scifi: '/src/assets/images/cinema_scene_scifi_horizon_1795930016236.jpg',
-  alley: '/src/assets/images/cinema_scene_cyber_alley_1795930020899.jpg',
+  noir: sceneNoirUrl,
+  pagoda: scenePagodaUrl,
+  scifi: sceneScifiUrl,
+  alley: sceneAlleyUrl,
 };
 
 export const COLOR_LUTS: ColorLutPreset[] = [
@@ -445,15 +459,15 @@ export const INITIAL_PROJECTS: RecutProjectData[] = [
     id: 'proj_midnight_yangon_recut',
     ownerId: 'local_studio',
     ownerName: 'U Aung Min (Chief Editor)',
-    title: 'Midnight Shadows of Yangon — Director Recut',
-    genre: 'Neo-Noir Mystery · Thriller Recap',
+    title: 'Midnight Shadows of Yangon',
+    genre: 'Neo-Noir Mystery · Thriller',
     aspectRatio: '16:9',
     colorLut: 'kodak-2383',
     subtitleMode: 'bilingual',
     recutSummaryMy:
-      'မိုးသည်းထန်သော ရန်ကုန်ညတစ်ညတွင် ပျောက်ဆုံးသွားသော ရှေးဟောင်းပုဂံရွှေပေလွှာ၏ လျှို့ဝှက်ချက်ကို စုံထောက်ဦးကျော်ဇော လိုက်လံဖော်ထုတ်သည့် ၃ မိနစ်စီ အပိုင်းလိုက် ဖြတ်ညှပ်ကပ် ရုပ်ရှင်အကျဉ်းချုပ်။',
+      'မိုးသည်းထန်သော ရန်ကုန်ညတစ်ညတွင် ပျောက်ဆုံးသွားသော ရှေးဟောင်းပုဂံရွှေပေလွှာ၏ လျှို့ဝှက်ချက်ကို စုံထောက်ဦးကျော်ဇော လိုက်လံဖော်ထုတ်သည့် ၃ မိနစ်စီ အပိုင်းလိုက် ရုပ်ရှင်အကျဉ်းချုပ်။',
     recutSummaryEn:
-      'On a rain-drenched night in Yangon, Detective Kyaw Zaw uncovers the conspiracy behind a vanished Bagan golden manuscript in this 3-minute episodic director recut.',
+      'On a rain-drenched night in Yangon, Detective Kyaw Zaw uncovers the conspiracy behind a vanished Bagan golden manuscript.',
     resolution: '4K',
     status: 'synced',
     updatedAtIso: '2026-11-28T20:15:00Z',
@@ -556,15 +570,15 @@ export const INITIAL_PROJECTS: RecutProjectData[] = [
     id: 'proj_bagan_chronicles_recut',
     ownerId: 'local_studio',
     ownerName: 'Daw Thiri (Lead Colorist)',
-    title: 'Echoes of the Golden Dynasty — Heritage Recut',
-    genre: 'Historical Epic · Documentary Recut',
+    title: 'Echoes of the Golden Dynasty',
+    genre: 'Historical Epic · Documentary',
     aspectRatio: '2.39:1',
     colorLut: 'bagan-golden-hour',
     subtitleMode: 'bilingual',
     recutSummaryMy:
-      'နှစ်ပေါင်းထောင်ချီ တည်တံ့ခဲ့သော ပုဂံရှေးဟောင်းယဉ်ကျေးမှုနှင့် ဗိသုကာလက်ရာများကို ခေတ်မီ 4K ရုပ်ထွက်ဖြင့် ပြန်လည်ဆန်းသစ်ထားသော သမိုင်းမှတ်တမ်း ရုပ်ရှင်ဖြတ်ညှပ်ကပ်။',
+      'နှစ်ပေါင်းထောင်ချီ တည်တံ့ခဲ့သော ပုဂံရှေးဟောင်းယဉ်ကျေးမှုနှင့် ဗိသုကာလက်ရာများကို ခေတ်မီ 4K ရုပ်ထွက်ဖြင့် ပြန်လည်ဆန်းသစ်ထားသော သမိုင်းမှတ်တမ်း။',
     recutSummaryEn:
-      'An anamorphic 4K restoration recut chronicling a thousand years of Bagan temple architecture and royal inscriptions.',
+      'An anamorphic 4K restoration chronicling a thousand years of Bagan temple architecture and royal inscriptions.',
     resolution: '4K',
     status: 'exported',
     updatedAtIso: '2026-11-27T14:40:00Z',

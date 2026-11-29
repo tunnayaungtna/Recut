@@ -19,7 +19,12 @@ import {
   SubtitleMode,
   AspectRatioMode,
   DEFAULT_COPYRIGHT_SHIELD,
+  cleanDisplayMovieTitle,
 } from '../types';
+import {
+  drawCineCutLogoWatermark,
+  preloadAppLogoImage,
+} from '../utils/logoWatermark';
 
 interface CinemaMonitorProps {
   project: RecutProjectData;
@@ -55,13 +60,17 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
   const [showSafeGuides, setShowSafeGuides] = useState<boolean>(false);
   const [autoIntroSlateEnabled, setAutoIntroSlateEnabled] =
     useState<boolean>(true);
+  const [logoReadyTick, setLogoReadyTick] = useState<number>(0);
+
   const loadedImagesRef = useRef<Record<string, HTMLImageElement>>({});
+  const logoImgRef = useRef<HTMLImageElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const shield = project.copyrightShield || DEFAULT_COPYRIGHT_SHIELD;
   const partLabelMy = project.activePartLabelMy || 'အပိုင်း (၁)';
   const partLabelEn = project.activePartLabelEn || 'PART 01';
+  const cleanMovieTitle = cleanDisplayMovieTitle(project.title);
 
   const totalDuration =
     project.scenes.length > 0
@@ -71,11 +80,10 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
   const activeLut =
     COLOR_LUTS.find((l) => l.id === project.colorLut) || COLOR_LUTS[0];
 
-  // Adjust internal canvas resolution dynamically for TikTok 9:16 vs YouTube 16:9
   const canvasWidth = project.aspectRatio === '9:16' ? 720 : 1280;
   const canvasHeight = project.aspectRatio === '9:16' ? 1280 : 720;
 
-  // Preload generated cinema stills
+  // Preload generated cinema stills & official CineCut Studio Logo
   useEffect(() => {
     Object.entries(SCENE_IMAGES).forEach(([key, url]) => {
       if (!loadedImagesRef.current[key]) {
@@ -86,6 +94,10 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
           loadedImagesRef.current[key] = img;
         };
       }
+    });
+
+    logoImgRef.current = preloadAppLogoImage(() => {
+      setLogoReadyTick((t) => t + 1);
     });
   }, []);
 
@@ -113,7 +125,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     shield.speedCadenceRamp,
   ]);
 
-  // Render composite frame (scene + LUT + Anti-Copyright Visual Transforms + Auto Episode Intro Slate + Burned-in Myanmar/English Subtitles)
+  // Render clean cinema frame (scene + LUT + Anti-Copyright Visual Transforms + Auto Episode Intro Slate + Official Logo Watermark + Burned-in Myanmar/English Subtitles)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -153,7 +165,6 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
 
     const vid = videoElRef.current;
     if (customVideoUrl && vid && vid.readyState >= 2) {
-      // Aspect-fill center crop for 9:16 TikTok or 16:9 YouTube
       const vidRatio = (vid.videoWidth || 1280) / (vid.videoHeight || 720);
       const targetRatio = width / height;
       let drawW = width * zoomJitterFactor;
@@ -195,7 +206,6 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
           offsetY = -progress * (height * 0.03);
         }
 
-        // Aspect-fill calculation so 16:9 source images fill 9:16 vertical TikTok frame without distortion
         const imgRatio = img.naturalWidth / img.naturalHeight;
         const targetRatio = width / height;
         let baseW = width;
@@ -227,11 +237,11 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     ctx.fillStyle = activeLut.tintOverlay;
     ctx.fillRect(0, 0, width, height);
 
-    // Anti-ContentID Ambient Cinema Frame Border
+    // Subtle anti-hash cinema border (invisible to viewers, breaks edge macroblock matching)
     if (shield.enabled && shield.ambientFrameBorder) {
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
-      ctx.lineWidth = 10;
-      ctx.strokeRect(5, 5, width - 10, height - 10);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(3, 3, width - 6, height - 6);
     }
 
     // Anamorphic letterbox bars if 2.39:1 is active
@@ -256,45 +266,51 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
       ctx.strokeRect(width * 0.05, height * 0.05, width * 0.9, height * 0.9);
     }
 
-    // AUTO EPISODE PART INTRO SLATE ("အပိုင်း (၁) / PART 01") AT VIDEO START
+    // 1. AUTO BRAND LOGO WATERMARK IN TOP-RIGHT OF EVERY VIDEO
+    drawCineCutLogoWatermark(
+      ctx,
+      width,
+      logoImgRef.current,
+      shield.channelWatermark || 'CineCut'
+    );
+
+    // 2. AUTO EPISODE PART INTRO SLATE ("အပိုင်း (၁)") AT VIDEO START
     if (autoIntroSlateEnabled) {
-      // Persistent Top-Left Episode Badge throughout the video
-      const badgeW = project.aspectRatio === '9:16' ? 210 : 220;
-      const badgeH = 44;
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.95)';
-      ctx.fillRect(20, 20, badgeW, badgeH);
-      ctx.font = '700 20px "Padauk", "Outfit", sans-serif';
+      // Clean Top-Left Episode Pill ("အပိုင်း (၁)")
+      const badgeW = project.aspectRatio === '9:16' ? 140 : 150;
+      const badgeH = 40;
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.94)';
+      ctx.beginPath();
+      ctx.roundRect(20, 22, badgeW, badgeH, 8);
+      ctx.fill();
+
+      ctx.font = '700 18px "Padauk", "Outfit", sans-serif';
       ctx.fillStyle = '#0B0F17';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(
-        `${partLabelMy} · ${partLabelEn}`,
-        20 + badgeW / 2,
-        20 + badgeH / 2
-      );
+      ctx.fillText(partLabelMy, 20 + badgeW / 2, 22 + badgeH / 2);
 
-      // Large Cinematic Opening Intro Banner during the first 3.5 seconds of the video
+      // Opening Intro Title Card during the first 3.5 seconds of the video (No "Director Recut" or technical tags)
       if (currentTime <= 3.5) {
-        const bannerW = Math.min(width * 0.84, 720);
-        const bannerH = project.aspectRatio === '9:16' ? 175 : 150;
+        const bannerW = Math.min(width * 0.82, 680);
+        const bannerH = project.aspectRatio === '9:16' ? 165 : 145;
         const bannerX = (width - bannerW) / 2;
         const bannerY = height * 0.24;
 
         ctx.fillStyle = 'rgba(11, 15, 23, 0.86)';
-        ctx.fillRect(bannerX, bannerY, bannerW, bannerH);
-        ctx.strokeStyle = '#F59E0B';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(bannerX, bannerY, bannerW, bannerH);
+        ctx.beginPath();
+        ctx.roundRect(bannerX, bannerY, bannerW, bannerH, 12);
+        ctx.fill();
 
-        // Top Gold Accent Strip
-        ctx.fillStyle = '#F59E0B';
-        ctx.fillRect(bannerX, bannerY, bannerW, 8);
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.8)';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
 
         ctx.textAlign = 'center';
-        ctx.font = `700 ${project.aspectRatio === '9:16' ? 38 : 42}px "Padauk", "Outfit", sans-serif`;
+        ctx.font = `700 ${project.aspectRatio === '9:16' ? 36 : 40}px "Padauk", "Outfit", sans-serif`;
         ctx.fillStyle = '#FBBF24';
         ctx.fillText(
-          `${partLabelMy} — ${partLabelEn}`,
+          `${partLabelMy} · ${partLabelEn}`,
           width / 2,
           bannerY + bannerH * 0.42
         );
@@ -302,7 +318,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
         ctx.font = `600 ${project.aspectRatio === '9:16' ? 18 : 20}px "Plus Jakarta Sans", "Padauk", sans-serif`;
         ctx.fillStyle = '#F8FAFC';
         ctx.fillText(
-          project.title,
+          cleanMovieTitle,
           width / 2,
           bannerY + bannerH * 0.76,
           bannerW * 0.9
@@ -310,7 +326,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
       }
     }
 
-    // Draw Burned-In Bilingual Subtitles (Myanmar Unicode + English)
+    // 3. Draw Burned-In Bilingual Subtitles (Myanmar Unicode + English)
     if (activeCue) {
       const baseY = (height * subtitleYOffset) / 100;
       ctx.textAlign = 'center';
@@ -361,29 +377,6 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
       }
     }
 
-    // Top-Right Anti-Copyright Watermark & Frame Spec HUD
-    ctx.shadowBlur = 0;
-    const frameTag =
-      project.aspectRatio === '9:16'
-        ? 'TikTok 9:16'
-        : `YouTube ${project.aspectRatio}`;
-    const wmText = shield.enabled
-      ? `SHIELD ON · ${frameTag}`
-      : `${frameTag} · ${project.resolution}`;
-    ctx.fillStyle = 'rgba(11, 15, 23, 0.82)';
-    ctx.fillRect(width - 250, 20, 230, 36);
-    ctx.strokeStyle = shield.enabled
-      ? 'rgba(16, 185, 129, 0.5)'
-      : 'rgba(148, 163, 184, 0.3)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(width - 250, 20, 230, 36);
-
-    ctx.font = '600 12px "JetBrains Mono", monospace';
-    ctx.fillStyle = shield.enabled ? '#34D399' : '#F8FAFC';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(wmText, width - 32, 38);
-
     ctx.restore();
   }, [
     currentTime,
@@ -395,6 +388,8 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     autoIntroSlateEnabled,
     partLabelMy,
     partLabelEn,
+    cleanMovieTitle,
+    logoReadyTick,
     canvasRef,
     shield,
   ]);
@@ -417,19 +412,14 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-myanmar text-amber-400 font-semibold">
-            {partLabelMy} ({partLabelEn})
+            {partLabelMy}
           </span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono text-slate-300">
-            {project.aspectRatio === '9:16'
-              ? 'TikTok 9:16 Vertical'
-              : 'YouTube 16:9 Wide'}
-          </span>
+          <span className="text-emerald-400">Logo Watermark ON</span>
         </div>
 
         {/* Auto Intro Slate + Copyright Shield + Subtitles + Frame Ratio */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* Toggle Auto Episode Intro Slate */}
           <button
             onClick={() => setAutoIntroSlateEnabled(!autoIntroSlateEnabled)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 font-myanmar ${
@@ -445,7 +435,6 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
               : 'Intro Slate OFF'}
           </button>
 
-          {/* One-Click Anti-Copyright Shield Toggle */}
           <button
             onClick={onQuickActivateCopyrightShield}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
@@ -458,7 +447,6 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
             {shield.enabled ? 'Copyright Safe: ON' : 'Copyright Safe'}
           </button>
 
-          {/* Bilingual Track Selector */}
           <div
             className="flex items-center bg-[#0B0F17] p-0.5 rounded-lg border border-slate-800"
             role="group"
@@ -485,7 +473,6 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
             ))}
           </div>
 
-          {/* Dedicated TikTok 9:16 vs YouTube 16:9 Frame Switcher */}
           <div className="flex items-center bg-[#0B0F17] p-0.5 rounded-lg border border-slate-800">
             <button
               onClick={() => onAspectRatioChange('9:16')}
@@ -509,7 +496,6 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
             </button>
           </div>
 
-          {/* Import Custom Local Video File */}
           <input
             ref={fileInputRef}
             type="file"
@@ -527,7 +513,6 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
         </div>
       </div>
 
-      {/* Hidden HTML5 Video Element for Custom User Footage */}
       {customVideoUrl && (
         <video
           ref={videoElRef}
@@ -538,7 +523,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
         />
       )}
 
-      {/* Main 16:9 YouTube / 9:16 TikTok Vertical Canvas Viewport */}
+      {/* Main Clean Video Canvas Viewport */}
       <div className="relative bg-[#05070B] flex items-center justify-center p-3.5 min-h-[290px] lg:min-h-[370px]">
         <div
           className={`relative w-full overflow-hidden rounded-lg border border-slate-800/90 shadow-2xl ${

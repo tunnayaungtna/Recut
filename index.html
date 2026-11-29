@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" style="background-color: #0B0F17; color: #F8FAFC;">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -14,15 +14,55 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="CineCut" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Outfit:wght@500;600;700&family=Padauk:wght@400;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      window.addEventListener('unhandledrejection', function (event) {
+        var msg = event && event.reason && (event.reason.message || String(event.reason));
+        if (typeof msg === 'string' && msg.indexOf('WebSocket closed without opened') !== -1) {
+          event.preventDefault();
+        }
+      });
+      window.addEventListener('error', function (event) {
+        var msg = event && (event.message || (event.error && event.error.message));
+        if (typeof msg === 'string' && msg.indexOf('WebSocket closed without opened') !== -1) {
+          event.preventDefault();
+        }
+      });
+    </script>
   </head>
-  <body class="bg-[#0B0F17] text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-200">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+  <body class="bg-[#0B0F17] text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-200" style="background-color: #0B0F17; color: #F8FAFC; margin: 0;">
+    <div id="root">
+      <div style="min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #0B0F17; color: #F8FAFC; font-family: 'Plus Jakarta Sans', 'Padauk', sans-serif; padding: 24px; text-align: center;">
+        <div style="width: 48px; height: 48px; border-radius: 9999px; border: 3px solid rgba(245, 158, 11, 0.25); border-top-color: #F59E0B; animation: cinecut-spin 0.9s linear infinite; margin-bottom: 16px;"></div>
+        <div style="font-size: 18px; font-weight: 700; color: #FBBF24; letter-spacing: -0.01em;">CineCut Studio</div>
+        <div id="cinecut-boot-msg" style="font-size: 13px; color: #94A3B8; margin-top: 6px; max-width: 460px; line-height: 1.6;">
+          Loading Myanmar &amp; English AI Movie Recut Workstation...
+        </div>
+      </div>
+      <style>
+        @keyframes cinecut-spin { to { transform: rotate(360deg); } }
+      </style>
+    </div>
+    <script type="module" src="./src/main.tsx"></script>
+    <script>
+      // If GitHub Pages was configured to serve the raw branch root instead of GitHub Actions build output,
+      // unregister any broken root service workers and guide the user clearly instead of a white page.
+      setTimeout(function () {
+        var msgEl = document.getElementById('cinecut-boot-msg');
+        if (msgEl && document.getElementById('root') && document.getElementById('root').contains(msgEl)) {
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              regs.forEach(function (r) { r.unregister(); });
+            });
+          }
+          msgEl.innerHTML =
+            'GitHub Pages တွင် Build လုပ်ထားသော version ပေါ်လာစေရန် GitHub Repo ၏ <strong>Settings &rarr; Pages &rarr; Build and deployment &rarr; Source</strong> တွင် <strong>GitHub Actions</strong> ကို ရွေးပေးပါ (သို့မဟုတ် AI Studio Shared App Link မှ တိုက်ရိုက်အသုံးပြုနိုင်ပါသည်)။';
+        }
+      }, 5000);
+    </script>
   </body>
 </html>
-

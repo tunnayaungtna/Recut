@@ -34,6 +34,8 @@ import {
   ExportResolution,
   VisualKey,
   DEFAULT_COPYRIGHT_SHIELD,
+  APP_LOGO_IMAGE,
+  cleanDisplayMovieTitle,
 } from './types';
 import {
   getAllOfflineProjects,
@@ -50,6 +52,13 @@ import { CopyrightShieldPanel } from './components/CopyrightShieldPanel';
 import { AutoEpisodeFactoryPanel } from './components/AutoEpisodeFactoryPanel';
 import { CloudOfflineExportPanel } from './components/CloudOfflineExportPanel';
 import {
+  KeyboardShortcutManager,
+  ShortcutActionId,
+  ShortcutBinding,
+  loadSavedShortcuts,
+} from './components/KeyboardShortcutManager';
+import { generateProjectAudioWaveform } from './utils/audioWaveform';
+import {
   Cloud,
   HardDrive,
   Wand2,
@@ -60,6 +69,7 @@ import {
   ShieldCheck,
   Zap,
   Layers,
+  Keyboard,
 } from 'lucide-react';
 
 type ActiveWorkspaceTab =
@@ -94,6 +104,14 @@ export default function App() {
   const [isAuthReady, setIsAuthReady] = useState<boolean>(false);
   const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
   const [toastNotice, setToastNotice] = useState<string | null>(null);
+
+  // Keyboard Shortcut Manager state
+  const [isShortcutModalOpen, setIsShortcutModalOpen] =
+    useState<boolean>(false);
+  const [shortcutsEnabled, setShortcutsEnabled] = useState<boolean>(true);
+  const [shortcutBindings, setShortcutBindings] = useState<ShortcutBinding[]>(
+    () => loadSavedShortcuts()
+  );
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -344,19 +362,22 @@ export default function App() {
     );
   };
 
-  // Timeline Split at Playhead
-  const handleSplitSceneAtPlayhead = () => {
+  // Timeline Split at Playhead (or snapped audio peak)
+  const handleSplitSceneAtPlayhead = (overrideSplitSec?: number) => {
+    const splitTime =
+      typeof overrideSplitSec === 'number' ? overrideSplitSec : currentTime;
+
     const targetScene = activeProject.scenes.find(
-      (s) => currentTime > s.startSec + 0.8 && currentTime < s.endSec - 0.8
+      (s) => splitTime > s.startSec + 0.5 && splitTime < s.endSec - 0.5
     );
     if (!targetScene) {
       showNotice(
-        'Move the playhead at least 0.8s inside a scene clip to split it.'
+        'Move the playhead at least 0.5s inside a scene clip to split it.'
       );
       return;
     }
 
-    const splitPoint = Number(currentTime.toFixed(1));
+    const splitPoint = Number(splitTime.toFixed(2));
     const firstHalf: SceneClip = {
       ...targetScene,
       endSec: splitPoint,
@@ -380,8 +401,138 @@ export default function App() {
     });
 
     updateActiveProject((p) => ({ ...p, scenes: nextScenes }));
-    showNotice(`Split scene "${targetScene.title}" at ${splitPoint}s`);
+    showNotice(`Razor Split "${targetScene.title}" at ${splitPoint}s`);
   };
+
+  // Execute any NLE Keyboard Shortcut Action
+  const executeShortcutAction = (actionId: ShortcutActionId) => {
+    const FRAME_STEP = 1 / 24; // 1 frame at 24fps (~0.0417s)
+
+    switch (actionId) {
+      case 'PLAY_PAUSE': {
+        if (activeTab !== 'studio') setActiveTab('studio');
+        setIsPlaying((prev) => {
+          const next = !prev;
+          showNotice(
+            next
+              ? `[Space] Playing Monitor at ${currentTime.toFixed(2)}s`
+              : `[Space] Paused Monitor at ${currentTime.toFixed(2)}s`
+          );
+          return next;
+        });
+        break;
+      }
+      case 'SPLIT_CLIP': {
+        if (activeTab !== 'studio' && activeTab !== 'subtitles') {
+          setActiveTab('studio');
+        }
+        handleSplitSceneAtPlayhead();
+        break;
+      }
+      case 'PREV_FRAME': {
+        setIsPlaying(false);
+        setCurrentTime((prev) => {
+          const next = Math.max(0, Number((prev - FRAME_STEP).toFixed(3)));
+          showNotice(`[←] Previous Frame: ${next.toFixed(2)}s (-1f)`);
+          return next;
+        });
+        break;
+      }
+      case 'NEXT_FRAME': {
+        setIsPlaying(false);
+        setCurrentTime((prev) => {
+          const next = Math.min(
+            totalDuration,
+            Number((prev + FRAME_STEP).toFixed(3))
+          );
+          showNotice(`[→] Next Frame: ${next.toFixed(2)}s (+1f)`);
+          return next;
+        });
+        break;
+      }
+      case 'STEP_BACK_1S': {
+        setCurrentTime((prev) => {
+          const next = Math.max(0, Number((prev - 1.0).toFixed(2)));
+          showNotice(`[-1.0s] Playhead at ${next.toFixed(2)}s`);
+          return next;
+        });
+        break;
+      }
+      case 'STEP_FORWARD_1S': {
+        setCurrentTime((prev) => {
+          const next = Math.min(totalDuration, Number((prev + 1.0).toFixed(2)));
+          showNotice(`[+1.0s] Playhead at ${next.toFixed(2)}s`);
+          return next;
+        });
+        break;
+      }
+      case 'JUMP_NEXT_PEAK': {
+        const { peaks } = generateProjectAudioWaveform(activeProject, 180);
+        const nextPeak =
+          peaks.find((p) => p.timeSec > currentTime + 0.12) || peaks[0];
+        if (nextPeak) {
+          setIsPlaying(false);
+          setCurrentTime(nextPeak.timeSec);
+          showNotice(
+            `[Peak Snap] Aligned to ${nextPeak.label} at ${nextPeak.timeSec.toFixed(2)}s (${nextPeak.dbLabel})`
+          );
+        }
+        break;
+      }
+      case 'TOGGLE_SHIELD': {
+        handleInstantOneClickCopyrightShield();
+        break;
+      }
+      case 'TOGGLE_SHORTCUT_MODAL': {
+        setIsShortcutModalOpen((prev) => !prev);
+        break;
+      }
+    }
+  };
+
+  // Global NLE Keyboard Shortcut Listener
+  useEffect(() => {
+    if (!shortcutsEnabled) return;
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      // Do not trigger when user is typing in an input, textarea, select, or contentEditable
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      // Also support '?' to toggle the shortcut modal
+      if (e.key === '?') {
+        e.preventDefault();
+        setIsShortcutModalOpen((prev) => !prev);
+        return;
+      }
+
+      const matched = shortcutBindings.find(
+        (b) =>
+          b.keyCode === e.code ||
+          (b.keyCode === 'Space' && e.key === ' ')
+      );
+
+      if (matched) {
+        e.preventDefault();
+        executeShortcutAction(matched.id);
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  });
 
   const handleAddScene = (visualKey: VisualKey) => {
     const startSec = totalDuration;
@@ -546,16 +697,24 @@ export default function App() {
       <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex flex-col">
         {/* Strict 3-Zone Top Bar Contract */}
         <header className="flex items-center justify-between gap-8 px-6 py-3.5 border-b border-slate-800/90 bg-[#0D1320]">
-          {/* Zone 1: Single text element wordmark */}
+          {/* Zone 1: Brand Logo & Wordmark */}
           <a
             href="#auto-episodes"
             onClick={(e) => {
               e.preventDefault();
               setActiveTab('auto-episodes');
             }}
-            className="text-lg font-bold tracking-tight text-white font-display whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-white font-display whitespace-nowrap shrink-0"
           >
-            CineCut Studio
+            <span className="w-8 h-8 rounded-full overflow-hidden border border-amber-400/80 bg-[#0B0F17] flex items-center justify-center shrink-0 shadow-md">
+              <img
+                src={APP_LOGO_IMAGE}
+                alt="CineCut Studio Logo"
+                referrerPolicy="no-referrer"
+                className="w-12 h-12 object-cover object-top scale-125"
+              />
+            </span>
+            <span>CineCut Studio</span>
           </a>
 
           {/* Zone 2: 5 concise single-line text navigation links */}
@@ -657,13 +816,13 @@ export default function App() {
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.title} ({p.resolution} UHD)
+                  {cleanDisplayMovieTitle(p.title)} ({p.resolution} UHD)
                 </option>
               ))}
             </select>
 
-            {/* Quick Episode Part Selector: အပိုင်း (၁), အပိုင်း (၂), အပိုင်း (၃), အပိုင်း (၄) */}
-            <div className="flex items-center gap-1 bg-[#0B0F17] p-0.5 rounded-lg border border-slate-800">
+            {/* Quick Episode Part Selector: supports unlimited parts with horizontal scroll */}
+            <div className="flex items-center gap-1 bg-[#0B0F17] p-0.5 rounded-lg border border-slate-800 overflow-x-auto max-w-md">
               {activeEpisodes.map((ep) => {
                 const isSelectedPart =
                   (activeProject.activePartNumber || 1) === ep.partNumber;
@@ -729,6 +888,15 @@ export default function App() {
             >
               <Wand2 className="w-3.5 h-3.5 text-amber-400" />
               AI Lab
+            </button>
+
+            <button
+              onClick={() => setIsShortcutModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B0F17] hover:bg-slate-800 text-slate-200 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              title="Open Keyboard Shortcut Manager (Space, S, ←/→, P)"
+            >
+              <Keyboard className="w-3.5 h-3.5 text-amber-400" />
+              Shortcuts [K]
             </button>
 
             <PWAInstallButton />
@@ -952,6 +1120,16 @@ export default function App() {
             />
           )}
         </main>
+
+        <KeyboardShortcutManager
+          isOpen={isShortcutModalOpen}
+          onClose={() => setIsShortcutModalOpen(false)}
+          bindings={shortcutBindings}
+          shortcutsEnabled={shortcutsEnabled}
+          onToggleShortcutsEnabled={setShortcutsEnabled}
+          onUpdateBindings={setShortcutBindings}
+          onExecuteAction={executeShortcutAction}
+        />
 
         <OfflineIndicator />
       </div>
