@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "RecutProject": {
+      "title": "RecutProject",
+      "description": "A movie recut project containing bilingual Myanmar and English subtitle cues, timeline scene cuts, color grade preset, and export configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the project creator",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Display name of the creator",
+          "maxLength": 100,
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "description": "Movie recut project title",
+          "maxLength": 160,
+          "minLength": 1
+        },
+        "genre": {
+          "type": "string",
+          "description": "Genre and pacing style of the recut",
+          "maxLength": 80,
+          "minLength": 1
+        },
+        "aspectRatio": {
+          "type": "string",
+          "description": "Target cinema aspect ratio",
+          "enum": ["16:9", "2.39:1", "9:16", "4:3"],
+          "maxLength": 20
+        },
+        "colorLut": {
+          "type": "string",
+          "description": "Active color grading LUT preset ID",
+          "maxLength": 60,
+          "minLength": 1
+        },
+        "subtitleMode": {
+          "type": "string",
+          "description": "Subtitle track display mode",
+          "enum": ["bilingual", "myanmar", "english"],
+          "maxLength": 30
+        },
+        "recutSummaryMy": {
+          "type": "string",
+          "description": "Myanmar narration summary for the recut",
+          "maxLength": 3000
+        },
+        "recutSummaryEn": {
+          "type": "string",
+          "description": "English narration summary for the recut",
+          "maxLength": 3000
+        },
+        "scenesJson": {
+          "type": "string",
+          "description": "Serialized timeline scene segments with cuts and trim points",
+          "maxLength": 25000
+        },
+        "subtitlesJson": {
+          "type": "string",
+          "description": "Serialized bilingual Myanmar and English subtitle cues",
+          "maxLength": 45000
+        },
+        "resolution": {
+          "type": "string",
+          "description": "Target export resolution (4K UHD, 2K QHD, 1080p)",
+          "enum": ["4K", "2K", "1080p"],
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "description": "Project workflow status",
+          "enum": ["draft", "synced", "exported"],
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "title",
+        "genre",
+        "aspectRatio",
+        "colorLut",
+        "subtitleMode",
+        "recutSummaryMy",
+        "recutSummaryEn",
+        "scenesJson",
+        "subtitlesJson",
+        "resolution",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/recut_projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/RecutProject"
+      },
+      "description": "Stores user movie recut projects with bilingual Myanmar/English subtitles and timeline cuts for cloud sync."
+    }
+  }
+}

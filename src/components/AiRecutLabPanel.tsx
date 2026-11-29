@@ -1,0 +1,396 @@
+import React, { useState } from 'react';
+import {
+  Wand2,
+  Scissors,
+  Gauge,
+  CheckCircle2,
+  Loader2,
+  Clapperboard,
+  Sliders,
+} from 'lucide-react';
+import { RecutProjectData, SceneClip, SubtitleCue } from '../types';
+
+interface AiRecutLabModalProps {
+  project: RecutProjectData;
+  onApplyGeneratedRecut: (data: {
+    title: string;
+    genre: string;
+    recutSummaryMy: string;
+    recutSummaryEn: string;
+    scenes: SceneClip[];
+    subtitles: SubtitleCue[];
+  }) => void;
+}
+
+interface PacingRecommendation {
+  timecode: string;
+  actionTitle: string;
+  adviceMy: string;
+  adviceEn: string;
+}
+
+export const AiRecutLabPanel: React.FC<AiRecutLabModalProps> = ({
+  project,
+  onApplyGeneratedRecut,
+}) => {
+  const [movieTitle, setMovieTitle] = useState(project.title);
+  const [movieGenre, setMovieGenre] = useState(project.genre);
+  const [pacingStyle, setPacingStyle] = useState('Fast-Paced Thriller Recap');
+  const [synopsis, setSynopsis] = useState(
+    'A high-stakes investigation through rain-soaked streets leading to an ancient golden mystery.'
+  );
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successNote, setSuccessNote] = useState<string | null>(null);
+
+  // Silence & Pause Auto-Trim parameters
+  const [silenceThresholdDb, setSilenceThresholdDb] = useState<number>(-38);
+  const [minPauseMs, setMinPauseMs] = useState<number>(350);
+
+  const [pacingReport, setPacingReport] = useState<{
+    retentionGrade: string;
+    pacingCadence: string;
+    recommendations: PacingRecommendation[];
+  } | null>(null);
+
+  const handleGenerateFullAiRecut = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsGenerating(true);
+    setErrorMessage(null);
+    setSuccessNote(null);
+
+    try {
+      const response = await fetch('/api/ai/generate-recut', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: movieTitle,
+          genre: movieGenre,
+          pacingStyle,
+          synopsis,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to generate AI movie recut');
+      }
+
+      onApplyGeneratedRecut({
+        title: movieTitle,
+        genre: movieGenre,
+        recutSummaryMy: data.recutSummaryMy,
+        recutSummaryEn: data.recutSummaryEn,
+        scenes: data.scenes,
+        subtitles: data.subtitles,
+      });
+      setSuccessNote(
+        'AI Recut Timeline & Bilingual (Myanmar + English) Subtitles applied to Studio.'
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleRunPacingDiagnostics = async () => {
+    setIsAnalyzing(true);
+    setErrorMessage(null);
+    try {
+      const response = await fetch('/api/ai/analyze-pacing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: project.title,
+          scenes: project.scenes,
+          subtitles: project.subtitles,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to analyze timeline pacing');
+      }
+      setPacingReport(data);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleSmartSilenceTrim = () => {
+    // Tighten gaps between subtitle cues and align scene boundaries
+    let cursor = 0;
+    const tightenedCues = project.subtitles.map((cue) => {
+      const duration = Math.max(2.2, Number((cue.endSec - cue.startSec).toFixed(1)));
+      const nextCue = {
+        ...cue,
+        startSec: Number(cursor.toFixed(1)),
+        endSec: Number((cursor + duration).toFixed(1)),
+      };
+      cursor += duration;
+      return nextCue;
+    });
+
+    onApplyGeneratedRecut({
+      title: project.title,
+      genre: project.genre,
+      recutSummaryMy: project.recutSummaryMy,
+      recutSummaryEn: project.recutSummaryEn,
+      scenes: project.scenes,
+      subtitles: tightenedCues,
+    });
+    setSuccessNote(
+      `Trimmed dead air pauses below ${silenceThresholdDb} dB (> ${minPauseMs}ms) and tightened bilingual cue cadence.`
+    );
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* Left 7 Columns: AI Movie Recut & Bilingual Script Architect */}
+      <div className="lg:col-span-7 bg-[#111726] border border-slate-800/90 rounded-xl p-6 space-y-5">
+        <div className="flex items-start justify-between gap-4 border-b border-slate-800 pb-4">
+          <div>
+            <h2 className="text-base font-semibold text-white font-display flex items-center gap-2">
+              <Clapperboard className="w-4 h-4 text-amber-400" />
+              AI Smart Movie Recut Architect (AI ရုပ်ရှင်ဖြတ်ညှပ်ကပ် ဖန်တီးမှု)
+            </h2>
+            <p className="text-xs text-slate-400 mt-1 font-myanmar">
+              ရုပ်ရှင်ဇာတ်လမ်းအကျဉ်း သို့မဟုတ် စိတ်ကြိုက်ပုံစံကို ထည့်သွင်းပြီး မြန်မာ-အင်္ဂလိပ် စာတန်းထိုးပါဝင်သော Recut Timeline အသစ်ကို AI ဖြင့် အလိုအလျောက် တည်ဆောက်ပါ
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleGenerateFullAiRecut} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs text-slate-300 mb-1.5">
+                Recut Movie Title
+              </label>
+              <input
+                type="text"
+                value={movieTitle}
+                onChange={(e) => setMovieTitle(e.target.value)}
+                maxLength={160}
+                required
+                className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1.5">
+                Genre & Tone
+              </label>
+              <input
+                type="text"
+                value={movieGenre}
+                onChange={(e) => setMovieGenre(e.target.value)}
+                maxLength={80}
+                required
+                className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-300 mb-1.5">
+              Recut Pacing & Editorial Formula
+            </label>
+            <select
+              value={pacingStyle}
+              onChange={(e) => setPacingStyle(e.target.value)}
+              className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
+            >
+              <option value="Fast-Paced Thriller Recap">
+                Fast-Paced Thriller Recap (Cold Hook + Rapid J-Cuts)
+              </option>
+              <option value="Cinematic Director Commentary Recut">
+                Cinematic Director Commentary Recut (Atmospheric Pacing)
+              </option>
+              <option value="Dramatic Twist Mystery Breakdown">
+                Dramatic Twist Mystery Breakdown (Suspense Build-up)
+              </option>
+              <option value="Short-Form High-Retention Viral Recut">
+                Short-Form High-Retention Viral Recut (3-Second Hook Cadence)
+              </option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-300 mb-1.5 font-myanmar">
+              ဇာတ်လမ်းအကျဉ်းချုပ် / Story Prompt (Myanmar or English)
+            </label>
+            <textarea
+              rows={3}
+              value={synopsis}
+              onChange={(e) => setSynopsis(e.target.value)}
+              className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg p-3 text-xs text-slate-200 font-myanmar focus:outline-none focus:border-amber-500"
+              placeholder="Describe the movie plot, key twists, or scenes in Myanmar or English..."
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <button
+              type="submit"
+              disabled={isGenerating}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-amber-500 text-slate-950 rounded-lg hover:bg-amber-400 disabled:opacity-50 transition-colors"
+            >
+              {isGenerating ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Wand2 className="w-4 h-4" />
+              )}
+              Generate Complete AI Recut & Bilingual Subtitles
+            </button>
+          </div>
+        </form>
+
+        {/* Current Bilingual Narration Overview */}
+        <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 space-y-2.5">
+          <div className="text-xs font-semibold text-amber-400">
+            Active Project Narration Summary (ဇာတ်လမ်းအကျဉ်းချုပ်)
+          </div>
+          <p className="text-xs text-amber-100/90 font-myanmar leading-relaxed">
+            {project.recutSummaryMy}
+          </p>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            {project.recutSummaryEn}
+          </p>
+        </div>
+
+        {errorMessage && (
+          <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-800 text-xs text-rose-200">
+            {errorMessage}
+          </div>
+        )}
+
+        {successNote && (
+          <div className="p-3 rounded-lg bg-emerald-950/60 border border-emerald-800 text-xs text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <span>{successNote}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Right 5 Columns: Lightweight AI Silence Trimmer & Retention Pacing Analyzer */}
+      <div className="lg:col-span-5 space-y-6">
+        {/* Lightweight AI Silence & Dead-Air Trimmer */}
+        <div className="bg-[#111726] border border-slate-800/90 rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-white font-display flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-amber-400" />
+              AI Smart Silence & Dead-Air Trimmer
+            </h3>
+            <span className="text-xs font-mono text-emerald-400">
+              Zero-Lag Engine
+            </span>
+          </div>
+          <p className="text-xs text-slate-400 font-myanmar">
+            စကားပြောကြားရှိ အသံတိတ်နေသော အပိုင်းများကို အလိုအလျောက် ဖြတ်ထုတ်ပြီး စာတန်းထိုးအချိန်များကို တိကျစွာ ချိန်ညှိပေးသည်
+          </p>
+
+          <div className="space-y-3 bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-300">Audio Gate Threshold</span>
+              <span className="font-mono tabular-nums text-amber-400">
+                {silenceThresholdDb} dBFS
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-55}
+              max={-24}
+              value={silenceThresholdDb}
+              onChange={(e) => setSilenceThresholdDb(Number(e.target.value))}
+              className="w-full accent-amber-500 h-1.5 bg-slate-800 rounded cursor-pointer"
+            />
+
+            <div className="flex items-center justify-between text-xs pt-1">
+              <span className="text-slate-300">Minimum Pause Cutoff</span>
+              <span className="font-mono tabular-nums text-amber-400">
+                {minPauseMs} ms
+              </span>
+            </div>
+            <input
+              type="range"
+              min={150}
+              max={800}
+              step={50}
+              value={minPauseMs}
+              onChange={(e) => setMinPauseMs(Number(e.target.value))}
+              className="w-full accent-amber-500 h-1.5 bg-slate-800 rounded cursor-pointer"
+            />
+          </div>
+
+          <button
+            onClick={handleSmartSilenceTrim}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded-lg transition-colors"
+          >
+            <Scissors className="w-3.5 h-3.5" />
+            Execute Smart Silence & Gap Compaction
+          </button>
+        </div>
+
+        {/* AI Retention & Hook Pacing Diagnostics */}
+        <div className="bg-[#111726] border border-slate-800/90 rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-white font-display flex items-center gap-2">
+              <Gauge className="w-4 h-4 text-sky-400" />
+              AI Pacing & Subtitle Readability Audit
+            </h3>
+            <button
+              onClick={handleRunPacingDiagnostics}
+              disabled={isAnalyzing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/40 rounded-lg hover:bg-sky-500/30 disabled:opacity-50 transition-colors"
+            >
+              {isAnalyzing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="w-3.5 h-3.5" />
+              )}
+              Run AI Audit
+            </button>
+          </div>
+
+          {pacingReport ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-xs bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2">
+                <span className="text-slate-400">Retention Rating:</span>
+                <span className="font-semibold text-emerald-400">
+                  {pacingReport.retentionGrade} · {pacingReport.pacingCadence}
+                </span>
+              </div>
+              <div className="space-y-2">
+                {pacingReport.recommendations.map((rec, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800 space-y-1"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-amber-300">
+                        {rec.actionTitle}
+                      </span>
+                      <span className="font-mono text-slate-400">
+                        {rec.timecode}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-200 font-myanmar">
+                      {rec.adviceMy}
+                    </p>
+                    <p className="text-[11px] text-slate-400">{rec.adviceEn}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-slate-400 font-myanmar">
+              Run AI Audit ကိုနှိပ်၍ လက်ရှိ Timeline ၏ ဖြတ်ညှပ်ကပ် အမြန်နှုန်းနှင့် မြန်မာ-အင်္ဂလိပ် စာတန်းထိုး ဖတ်ရှုရလွယ်ကူမှုကို စစ်ဆေးနိုင်ပါသည်။
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

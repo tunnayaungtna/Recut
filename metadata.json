@@ -1,0 +1,6 @@
+{
+  "name": "CineCut Studio — Myanmar & English AI Movie Recut Suite",
+  "description": "Premium Movie Recut & Bilingual Subtitle Studio with Myanmar & English subtitling, AI scene recutting, offline viewing cache, Firebase Cloud Sync, and 4K UHD video/SRT export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

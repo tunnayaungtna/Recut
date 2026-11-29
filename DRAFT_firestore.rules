@@ -1,0 +1,125 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Phase 3: Hardened Global Helpers
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Pillar 2: Validation Blueprint for RecutProject
+    function isValidRecutProject(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'ownerName',
+        'title',
+        'genre',
+        'aspectRatio',
+        'colorLut',
+        'subtitleMode',
+        'recutSummaryMy',
+        'recutSummaryEn',
+        'scenesJson',
+        'subtitlesJson',
+        'resolution',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'ownerName',
+        'title',
+        'genre',
+        'aspectRatio',
+        'colorLut',
+        'subtitleMode',
+        'recutSummaryMy',
+        'recutSummaryEn',
+        'scenesJson',
+        'subtitlesJson',
+        'resolution',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
+      data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+      data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 80 &&
+      data.aspectRatio is string && data.aspectRatio.size() <= 20 && (data.aspectRatio in ['16:9', '2.39:1', '9:16', '4:3']) &&
+      data.colorLut is string && data.colorLut.size() >= 1 && data.colorLut.size() <= 60 &&
+      data.subtitleMode is string && data.subtitleMode.size() <= 30 && (data.subtitleMode in ['bilingual', 'myanmar', 'english']) &&
+      data.recutSummaryMy is string && data.recutSummaryMy.size() <= 3000 &&
+      data.recutSummaryEn is string && data.recutSummaryEn.size() <= 3000 &&
+      data.scenesJson is string && data.scenesJson.size() <= 25000 &&
+      data.subtitlesJson is string && data.subtitlesJson.size() <= 45000 &&
+      data.resolution is string && data.resolution.size() <= 20 && (data.resolution in ['4K', '2K', '1080p']) &&
+      data.status is string && data.status.size() <= 30 && (data.status in ['draft', 'synced', 'exported']) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    match /recut_projects/{projectId} {
+      allow get: if isSignedIn() && isValidId(projectId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(projectId) &&
+        isValidRecutProject(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(projectId) &&
+        isValidRecutProject(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Edit Project Content & Subtitles
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'genre',
+            'aspectRatio',
+            'colorLut',
+            'subtitleMode',
+            'recutSummaryMy',
+            'recutSummaryEn',
+            'scenesJson',
+            'subtitlesJson',
+            'resolution',
+            'status',
+            'updatedAt'
+          ]) ||
+          // Action 2: Status update only
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isSignedIn() &&
+        isValidId(projectId) &&
+        existing().ownerId == request.auth.uid;
+    }
+  }
+}
