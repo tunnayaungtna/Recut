@@ -504,14 +504,17 @@ export function calculateAutoPartCount(
   partDurationMin = 3
 ): number {
   const cutSec = Math.max(30, Math.round((partDurationMin || 3) * 60));
-  if (!totalVideoDurationSec || !Number.isFinite(totalVideoDurationSec) || totalVideoDurationSec <= 0) {
-    return INITIAL_EPISODES.length;
-  }
-  if (totalVideoDurationSec <= cutSec) {
+  const effectiveDur =
+    totalVideoDurationSec &&
+    Number.isFinite(totalVideoDurationSec) &&
+    totalVideoDurationSec > 0
+      ? totalVideoDurationSec
+      : 3600; // Default to 1-hour feature movie (20 parts of 3 min)
+  if (effectiveDur <= cutSec) {
     return 1;
   }
-  const fullParts = Math.floor(totalVideoDurationSec / cutSec);
-  const remainderSec = totalVideoDurationSec - fullParts * cutSec;
+  const fullParts = Math.floor(effectiveDur / cutSec);
+  const remainderSec = effectiveDur - fullParts * cutSec;
   // If remainder is at least 15 seconds, create a final part for it; otherwise merge into last part
   return remainderSec >= 15 ? fullParts + 1 : Math.max(1, fullParts);
 }
@@ -760,9 +763,9 @@ export const INITIAL_PROJECTS: RecutProjectData[] = [
     colorLut: 'kodak-2383',
     subtitleMode: 'bilingual',
     recutSummaryMy:
-      'မိုးသည်းထန်သော ရန်ကုန်ညတစ်ညတွင် ပျောက်ဆုံးသွားသော ရှေးဟောင်းပုဂံရွှေပေလွှာ၏ လျှို့ဝှက်ချက်ကို စုံထောက်ဦးကျော်ဇော လိုက်လံဖော်ထုတ်သည့် ၃ မိနစ်စီ အပိုင်းလိုက် ရုပ်ရှင်အကျဉ်းချုပ်။',
+      'မိုးသည်းထန်သော ရန်ကုန်ညတစ်ညတွင် ပျောက်ဆုံးသွားသော ရှေးဟောင်းပုဂံရွှေပေလွှာ၏ လျှို့ဝှက်ချက်ကို စုံထောက်ဦးကျော်ဇော လိုက်လံဖော်ထုတ်သည့် ၁ နာရီစာ ရုပ်ရှင်ကားကြီး — ၃ မိနစ်စီ အပိုင်း (၂၀) ပိုင်း အလိုအလျောက် ဖြတ်တောက်ထားသော ရုပ်ရှင်အကျဉ်းချုပ်။',
     recutSummaryEn:
-      'On a rain-drenched night in Yangon, Detective Kyaw Zaw uncovers the conspiracy behind a vanished Bagan golden manuscript.',
+      'On a rain-drenched night in Yangon, Detective Kyaw Zaw uncovers the conspiracy behind a vanished Bagan golden manuscript (1-Hour Movie Recut into 20 × 3-Min Episodes).',
     resolution: '4K',
     status: 'synced',
     updatedAtIso: '2026-11-28T20:15:00Z',
@@ -771,7 +774,13 @@ export const INITIAL_PROJECTS: RecutProjectData[] = [
     activePartNumber: 1,
     activePartLabelMy: 'အပိုင်း (၁)',
     activePartLabelEn: 'PART 01',
-    episodes: INITIAL_EPISODES,
+    partDurationMin: 3,
+    sourceVideoDurationSec: 3600,
+    episodes: buildEpisodePartsForMovie({
+      movieTitle: 'Midnight Shadows of Yangon',
+      partDurationMin: 3,
+      sourceVideoDurationSec: 3600,
+    }),
     scenes: [
       {
         id: 'sc_1',
@@ -882,7 +891,13 @@ export const INITIAL_PROJECTS: RecutProjectData[] = [
     activePartNumber: 1,
     activePartLabelMy: 'အပိုင်း (၁)',
     activePartLabelEn: 'PART 01',
-    episodes: INITIAL_EPISODES,
+    partDurationMin: 3,
+    sourceVideoDurationSec: 3600,
+    episodes: buildEpisodePartsForMovie({
+      movieTitle: 'Echoes of the Golden Dynasty',
+      partDurationMin: 3,
+      sourceVideoDurationSec: 3600,
+    }),
     scenes: [
       {
         id: 'sc_b1',

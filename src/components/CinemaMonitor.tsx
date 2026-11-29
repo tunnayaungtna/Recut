@@ -113,8 +113,8 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     });
   }, []);
 
-  // Calculate exact 1:1 video playback timestamp for the current episode part
-  const getMappedVideoTime = (timelineSec: number, vidDur: number): number => {
+  // Get current active episode slice start/end in the source movie
+  const getEpisodeSliceBounds = (vidDur: number): { start: number; end: number } => {
     const activeEp = (project.episodes || []).find(
       (e) => e.partNumber === (project.activePartNumber || 1)
     );
@@ -128,14 +128,23 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
         vidDur && Number.isFinite(vidDur) && vidDur > 0
           ? Math.min(activeEp.sourceEndSec, vidDur)
           : activeEp.sourceEndSec;
-      return Math.min(start + timelineSec, Math.max(start, end - 0.05));
+      return { start, end: Math.max(start + 1, end) };
     }
 
-    if (!vidDur || !Number.isFinite(vidDur) || vidDur <= 0) return timelineSec;
     const cutSec = Math.max(30, (project.partDurationMin || 3) * 60);
     const partIdx = Math.max((project.activePartNumber || 1) - 1, 0);
+    if (!vidDur || !Number.isFinite(vidDur) || vidDur <= 0) {
+      return { start: partIdx * cutSec, end: (partIdx + 1) * cutSec };
+    }
     const sliceStart = Math.min(partIdx * cutSec, Math.max(0, vidDur - cutSec));
-    return Math.min(sliceStart + timelineSec, Math.max(0, vidDur - 0.05));
+    const sliceEnd = Math.min(sliceStart + cutSec, vidDur);
+    return { start: sliceStart, end: Math.max(sliceStart + 1, sliceEnd) };
+  };
+
+  // Calculate exact 1:1 video playback timestamp for the current episode part
+  const getMappedVideoTime = (timelineSec: number, vidDur: number): number => {
+    const { start, end } = getEpisodeSliceBounds(vidDur);
+    return Math.min(start + timelineSec, Math.max(start, end - 0.05));
   };
 
   // Sync custom uploaded video element with timeline currentTime & Copyright Shield speed ramp
@@ -151,9 +160,9 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
         : uploadedVideoDuration;
     const targetVideoSec = getMappedVideoTime(currentTime, vidDur);
 
-    // When playing natively, only re-seek if drift exceeds 1.5s (user scrubbed or switched parts)
-    // When paused, seek immediately on any 0.05s change for frame-accurate scrubbing
-    const driftThreshold = isPlaying ? 1.5 : 0.05;
+    // When playing natively, only re-seek if drift exceeds 1.2s (user scrubbed or switched parts)
+    // When paused, seek immediately on any 0.04s change for frame-accurate scrubbing
+    const driftThreshold = isPlaying ? 1.2 : 0.04;
     if (Math.abs(vid.currentTime - targetVideoSec) > driftThreshold) {
       try {
         vid.currentTime = targetVideoSec;
@@ -179,6 +188,49 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
     project.episodes,
     shield.enabled,
     shield.speedCadenceRamp,
+  ]);
+
+  // 60fps real-time video frame pump & timeline clock driver while playing an uploaded movie
+  useEffect(() => {
+    if (!isPlaying || !customVideoUrl) return;
+    let rafId: number;
+
+    const pump = () => {
+      const vid = videoElRef.current;
+      if (vid && vid.readyState >= 2) {
+        const vidDur =
+          vid.duration && Number.isFinite(vid.duration)
+            ? vid.duration
+            : uploadedVideoDuration;
+        const { start, end } = getEpisodeSliceBounds(vidDur);
+        const relSec = Math.max(0, vid.currentTime - start);
+        if (vid.currentTime >= end - 0.08 || relSec >= totalDuration) {
+          vid.pause();
+          try {
+            vid.currentTime = start;
+          } catch {
+            // ignore
+          }
+          onTimeChange(0);
+          onTogglePlay();
+          return;
+        }
+        onTimeChange(relSec);
+        setVideoReadyTick((t) => (t + 1) % 1000000);
+      }
+      rafId = requestAnimationFrame(pump);
+    };
+
+    rafId = requestAnimationFrame(pump);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    isPlaying,
+    customVideoUrl,
+    uploadedVideoDuration,
+    totalDuration,
+    project.activePartNumber,
+    project.partDurationMin,
+    project.episodes,
   ]);
 
   // Render clean cinema frame (uploaded video OR scene still + LUT + Anti-Copyright Visual Transforms + Auto Episode Intro Slate + Official Logo Watermark + Burned-in Myanmar/English Subtitles)
@@ -590,7 +642,7 @@ export const CinemaMonitor: React.FC<CinemaMonitorProps> = ({
         <video
           ref={videoElRef}
           src={customVideoUrl}
-          className="hidden"
+          className="fixed -left-[9999px] top-0 w-4 h-4 opacity-0 pointer-events-none"
           preload="auto"
           playsInline
           onLoadedMetadata={(e) => {

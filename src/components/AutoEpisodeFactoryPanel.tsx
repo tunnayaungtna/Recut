@@ -8,6 +8,10 @@ import {
   CheckCircle2,
   Loader2,
   Play,
+  Pause,
+  RotateCcw,
+  Volume2,
+  VolumeX,
   Layers,
   Sparkles,
   Languages,
@@ -19,6 +23,8 @@ import {
   X,
   Clock,
   Edit3,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   RecutProjectData,
@@ -49,6 +55,7 @@ interface AutoEpisodeFactoryPanelProps {
   onUploadCustomVideo: (file: File) => void;
   onClearCustomVideo: () => void;
   onDetectedVideoDuration?: (durSec: number) => void;
+  onManualSetVideoDuration?: (durSec: number, customPartMin?: number) => void;
   onChangePartDurationMin?: (newMin: number) => void;
   onUpdateMovieTitle: (newTitle: string) => void;
   onUpdateProjectEpisodesAndLoadPart: (
@@ -71,6 +78,7 @@ export const AutoEpisodeFactoryPanel: React.FC<
   onUploadCustomVideo,
   onClearCustomVideo,
   onDetectedVideoDuration,
+  onManualSetVideoDuration,
   onChangePartDurationMin,
   onUpdateMovieTitle,
   onUpdateProjectEpisodesAndLoadPart,
@@ -97,12 +105,21 @@ export const AutoEpisodeFactoryPanel: React.FC<
   const [partsInputText, setPartsInputText] = useState<string>(
     String(episodes.length || 4)
   );
+  const [manualHoursInput, setManualHoursInput] = useState<number>(
+    effectiveVideoDuration > 0 ? Math.floor(effectiveVideoDuration / 3600) : 1
+  );
+  const [manualMinutesInput, setManualMinutesInput] = useState<number>(
+    effectiveVideoDuration > 0
+      ? Math.floor((effectiveVideoDuration % 3600) / 60)
+      : 15
+  );
   const [storySynopsis, setStorySynopsis] = useState<string>(
     project.recutSummaryMy
   );
   const [isRunningAllInOne, setIsRunningAllInOne] = useState<boolean>(false);
   const [renderingKey, setRenderingKey] = useState<string | null>(null);
   const [renderProgress, setRenderProgress] = useState<number>(0);
+  const [exportClipLengthSec, setExportClipLengthSec] = useState<number>(30);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [currentPage, setCurrentPage] = useState<number>(0);
@@ -111,12 +128,26 @@ export const AutoEpisodeFactoryPanel: React.FC<
     null
   );
 
+  // Live Inline Episode Video Player States
+  const [playingPartNumber, setPlayingPartNumber] = useState<number>(
+    project.activePartNumber || 1
+  );
+  const [isLivePlaying, setIsLivePlaying] = useState<boolean>(false);
+  const [liveEpisodeTimeSec, setLiveEpisodeTimeSec] = useState<number>(0);
+  const [liveAspectFormat, setLiveAspectFormat] = useState<'tiktok' | 'youtube'>(
+    project.aspectRatio === '9:16' ? 'tiktok' : 'youtube'
+  );
+  const [isLiveMuted, setIsLiveMuted] = useState<boolean>(false);
+  const [playerReadyTick, setPlayerReadyTick] = useState<number>(0);
+
   const loadedImagesRef = useRef<Record<string, HTMLImageElement>>({});
   const logoImgRef = useRef<HTMLImageElement | null>(null);
   const customVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const livePlayerVideoRef = useRef<HTMLVideoElement | null>(null);
+  const livePlayerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const livePlayerSectionRef = useRef<HTMLDivElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const coverCanvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
-  // Per-episode captured frame canvas cache so each episode cover shows a real frame from its own timestamp
   const episodeFrameSnapshotsRef = useRef<Record<number, HTMLCanvasElement>>(
     {}
   );
@@ -125,6 +156,22 @@ export const AutoEpisodeFactoryPanel: React.FC<
   const autoCalculatedParts = calculateAutoPartCount(
     effectiveVideoDuration,
     partDurationMin
+  );
+
+  const activeLiveEpisode =
+    episodes.find((e) => e.partNumber === playingPartNumber) || episodes[0];
+
+  const activeLiveSliceStart =
+    activeLiveEpisode?.sourceStartSec ??
+    (activeLiveEpisode.partNumber - 1) * partDurationMin * 60;
+  const activeLiveSliceEnd =
+    activeLiveEpisode?.sourceEndSec ??
+    activeLiveEpisode.partNumber * partDurationMin * 60;
+  const activeLiveDurationSec = Math.max(
+    12,
+    activeLiveEpisode?.clipDurationSec ||
+      activeLiveSliceEnd - activeLiveSliceStart ||
+      partDurationMin * 60
   );
 
   useEffect(() => {
@@ -138,6 +185,13 @@ export const AutoEpisodeFactoryPanel: React.FC<
   }, [project.partDurationMin]);
 
   useEffect(() => {
+    if (effectiveVideoDuration > 0) {
+      setManualHoursInput(Math.floor(effectiveVideoDuration / 3600));
+      setManualMinutesInput(Math.floor((effectiveVideoDuration % 3600) / 60));
+    }
+  }, [effectiveVideoDuration]);
+
+  useEffect(() => {
     setTotalPartsCount(episodes.length);
     setPartsInputText(String(episodes.length));
     const maxPage = Math.max(
@@ -147,18 +201,25 @@ export const AutoEpisodeFactoryPanel: React.FC<
     if (currentPage > maxPage) {
       setCurrentPage(0);
     }
+    if (playingPartNumber > episodes.length) {
+      setPlayingPartNumber(1);
+    }
   }, [episodes.length]);
 
   // Clear cached frame snapshots when a new video file is uploaded
   useEffect(() => {
     episodeFrameSnapshotsRef.current = {};
     setCurrentPage(0);
+    setPlayingPartNumber(1);
+    setLiveEpisodeTimeSec(0);
+    setIsLivePlaying(false);
   }, [customVideoUrl]);
 
   // Preload cinema scene assets + official brand logo
   useEffect(() => {
     logoImgRef.current = preloadAppLogoImage(() => {
       drawAllVisibleEpisodeCovers();
+      setPlayerReadyTick((t) => t + 1);
     });
 
     Object.entries(SCENE_IMAGES).forEach(([key, url]) => {
@@ -168,6 +229,7 @@ export const AutoEpisodeFactoryPanel: React.FC<
       img.onload = () => {
         loadedImagesRef.current[key] = img;
         drawAllVisibleEpisodeCovers();
+        setPlayerReadyTick((t) => t + 1);
       };
     });
   }, []);
@@ -240,9 +302,9 @@ export const AutoEpisodeFactoryPanel: React.FC<
         if (cancelled || renderingKey) break;
         if (episodeFrameSnapshotsRef.current[ep.partNumber]) continue;
 
-        const start = ep.sourceStartSec ?? (ep.partNumber - 1) * partDurationMin * 60;
+        const start =
+          ep.sourceStartSec ?? (ep.partNumber - 1) * partDurationMin * 60;
         const end = ep.sourceEndSec ?? ep.partNumber * partDurationMin * 60;
-        // Pick a representative timestamp 25% into this episode slice
         const sampleSec = start + Math.max(2, (end - start) * 0.25);
 
         await seekVideoElementTo(vid, sampleSec, 450);
@@ -279,6 +341,356 @@ export const AutoEpisodeFactoryPanel: React.FC<
     showAllPages,
     partDurationMin,
     renderingKey,
+    playerReadyTick,
+  ]);
+
+  // Synchronize Live Episode Video Player with activeLiveEpisode & liveEpisodeTimeSec
+  useEffect(() => {
+    const vid = livePlayerVideoRef.current;
+    if (!vid || !customVideoUrl) return;
+    const shield = project.copyrightShield || DEFAULT_COPYRIGHT_SHIELD;
+    vid.muted = isLiveMuted;
+    vid.playbackRate = shield.enabled ? shield.speedCadenceRamp : 1.0;
+
+    const vidDur =
+      vid.duration && Number.isFinite(vid.duration) && vid.duration > 0
+        ? vid.duration
+        : effectiveVideoDuration;
+    const clampedTarget =
+      vidDur > 0
+        ? Math.min(
+            activeLiveSliceStart + liveEpisodeTimeSec,
+            Math.max(0, vidDur - 0.05)
+          )
+        : activeLiveSliceStart + liveEpisodeTimeSec;
+
+    const driftThreshold = isLivePlaying ? 1.2 : 0.04;
+    if (Math.abs(vid.currentTime - clampedTarget) > driftThreshold) {
+      try {
+        vid.currentTime = clampedTarget;
+      } catch {
+        // ignore
+      }
+    }
+
+    if (isLivePlaying && vid.paused) {
+      vid.play().catch(() => {});
+    } else if (!isLivePlaying && !vid.paused) {
+      vid.pause();
+    }
+  }, [
+    customVideoUrl,
+    playingPartNumber,
+    liveEpisodeTimeSec,
+    isLivePlaying,
+    isLiveMuted,
+    activeLiveSliceStart,
+    effectiveVideoDuration,
+    project.copyrightShield,
+  ]);
+
+  // 60fpsPlayback Pump for Live Episode Video Player (works for both uploaded custom movies and synthetic scenes)
+  useEffect(() => {
+    if (!isLivePlaying) return;
+    let rafId: number;
+    let lastTime = performance.now();
+    const shield = project.copyrightShield || DEFAULT_COPYRIGHT_SHIELD;
+    const speedFactor = shield.enabled ? shield.speedCadenceRamp : 1.0;
+
+    const tick = (now: number) => {
+      const vid = livePlayerVideoRef.current;
+      if (customVideoUrl && vid && vid.readyState >= 2) {
+        const vidDur =
+          vid.duration && Number.isFinite(vid.duration) && vid.duration > 0
+            ? vid.duration
+            : effectiveVideoDuration;
+        const effectiveSliceEnd =
+          vidDur > 0
+            ? Math.min(activeLiveSliceEnd, vidDur)
+            : activeLiveSliceEnd;
+        const relSec = Math.max(0, vid.currentTime - activeLiveSliceStart);
+
+        if (
+          vid.currentTime >= effectiveSliceEnd - 0.08 ||
+          relSec >= activeLiveDurationSec
+        ) {
+          vid.pause();
+          try {
+            vid.currentTime = activeLiveSliceStart;
+          } catch {
+            // ignore
+          }
+          setLiveEpisodeTimeSec(0);
+          setIsLivePlaying(false);
+          return;
+        }
+        setLiveEpisodeTimeSec(relSec);
+        setPlayerReadyTick((t) => (t + 1) % 1000000);
+      } else {
+        const deltaSec = ((now - lastTime) / 1000) * speedFactor;
+        lastTime = now;
+        setLiveEpisodeTimeSec((prev) => {
+          const next = prev + deltaSec;
+          if (next >= activeLiveDurationSec) {
+            setIsLivePlaying(false);
+            return 0;
+          }
+          return next;
+        });
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    isLivePlaying,
+    customVideoUrl,
+    activeLiveSliceStart,
+    activeLiveSliceEnd,
+    activeLiveDurationSec,
+    effectiveVideoDuration,
+    project.copyrightShield,
+  ]);
+
+  // Render a single composite cinema frame for an episode onto any canvas (used by both Live Player and Video Exporter)
+  const renderEpisodeCompositeFrame = (
+    canvas: HTMLCanvasElement,
+    ep: EpisodePart,
+    relSec: number,
+    format: 'tiktok' | 'youtube',
+    sourceVid: HTMLVideoElement | null
+  ) => {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+
+    const activeLut =
+      COLOR_LUTS.find((l) => l.id === project.colorLut) || COLOR_LUTS[0];
+    const shield = project.copyrightShield || DEFAULT_COPYRIGHT_SHIELD;
+
+    const activeScene =
+      ep.scenes.find((s) => relSec >= s.startSec && relSec <= s.endSec) ||
+      ep.scenes[ep.scenes.length - 1] ||
+      ep.scenes[0];
+
+    const activeCue =
+      ep.subtitles.find((c) => relSec >= c.startSec && relSec <= c.endSec) ||
+      null;
+
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+
+    const extraContrast = shield.enabled && shield.colorMatrixShift ? 0.05 : 0;
+    const extraHue = shield.enabled && shield.colorMatrixShift ? 6 : 0;
+
+    ctx.filter = `contrast(${activeLut.contrast + extraContrast}) saturate(${activeLut.saturation}) sepia(${activeLut.sepia}) hue-rotate(${activeLut.hueRotate + extraHue}deg) brightness(${activeLut.brightness})`;
+
+    const shouldMirror =
+      (shield.enabled && shield.horizontalMirror) || activeScene?.mirrorFlip;
+    const zoomJitterFactor =
+      shield.enabled && shield.dynamicZoomJitter ? 1.07 : 1.0;
+
+    ctx.save();
+    if (shouldMirror) {
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+    }
+
+    if (
+      customVideoUrl &&
+      sourceVid &&
+      sourceVid.readyState >= 2 &&
+      sourceVid.videoWidth > 0
+    ) {
+      const vidRatio =
+        sourceVid.videoWidth / Math.max(sourceVid.videoHeight, 1);
+      const targetRatio = w / h;
+      let drawW = w * zoomJitterFactor;
+      let drawH = h * zoomJitterFactor;
+      if (vidRatio > targetRatio) {
+        drawW = drawH * vidRatio;
+      } else {
+        drawH = drawW / vidRatio;
+      }
+      ctx.drawImage(
+        sourceVid,
+        (w - drawW) / 2,
+        (h - drawH) / 2,
+        drawW,
+        drawH
+      );
+    } else {
+      const img =
+        loadedImagesRef.current[activeScene?.visualKey || ep.visualKey];
+      if (img && img.complete && img.naturalWidth > 0) {
+        const sceneDur = Math.max(
+          (activeScene?.endSec || 10) - (activeScene?.startSec || 0),
+          1
+        );
+        const progress = Math.min(
+          Math.max((relSec - (activeScene?.startSec || 0)) / sceneDur, 0),
+          1
+        );
+        const scale = (1.03 + progress * 0.09) * zoomJitterFactor;
+        const imgRatio = img.naturalWidth / img.naturalHeight;
+        const targetRatio = w / h;
+        let baseW = w;
+        let baseH = h;
+        if (imgRatio > targetRatio) {
+          baseW = h * imgRatio;
+        } else {
+          baseH = w / imgRatio;
+        }
+        const dw = baseW * scale;
+        const dh = baseH * scale;
+        ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+      } else {
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, '#0F172A');
+        grad.addColorStop(1, '#1E293B');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
+    }
+    ctx.restore();
+    ctx.filter = 'none';
+
+    // Subtle LUT color tint
+    ctx.fillStyle = activeLut.tintOverlay;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle anti-hash cinema border
+    if (shield.enabled && shield.ambientFrameBorder) {
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.25)';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(3, 3, w - 6, h - 6);
+    }
+
+    // Bottom contrast scrim for subtitles
+    const scrim = ctx.createLinearGradient(0, h * 0.58, 0, h);
+    scrim.addColorStop(0, 'rgba(0,0,0,0)');
+    scrim.addColorStop(1, 'rgba(0,0,0,0.88)');
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, h * 0.58, w, h * 0.42);
+
+    // 1. Official Brand Logo Watermark in Top-Right
+    drawCineCutLogoWatermark(
+      ctx,
+      w,
+      logoImgRef.current,
+      shield.channelWatermark || 'CineCut'
+    );
+
+    // 2. Top-Left Clean Episode Part Badge ("အပိုင်း (၁)")
+    const badgeW = format === 'tiktok' ? 160 : 175;
+    const badgeH = 44;
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.95)';
+    ctx.beginPath();
+    ctx.roundRect(22, 22, badgeW, badgeH, 8);
+    ctx.fill();
+
+    ctx.font = '700 20px "Padauk", "Outfit", sans-serif';
+    ctx.fillStyle = '#0B0F17';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(ep.partLabelMy, 22 + badgeW / 2, 22 + badgeH / 2);
+
+    // 3. Auto Opening Intro Slate during first 4.0 seconds of the episode
+    if (relSec <= 4.0) {
+      const bw = Math.min(w * 0.84, 720);
+      const bh = format === 'tiktok' ? 175 : 152;
+      const bx = (w - bw) / 2;
+      const by = h * 0.23;
+
+      ctx.fillStyle = 'rgba(11, 15, 23, 0.88)';
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 14);
+      ctx.fill();
+
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.font = `700 ${format === 'tiktok' ? 34 : 38}px "Padauk", "Outfit", sans-serif`;
+      ctx.fillStyle = '#FBBF24';
+      ctx.fillText(
+        `${ep.partLabelMy} — ${ep.episodeTitleMy}`,
+        w / 2,
+        by + bh * 0.42,
+        bw * 0.92
+      );
+
+      ctx.font = `600 ${format === 'tiktok' ? 18 : 20}px "Plus Jakarta Sans", "Padauk", sans-serif`;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(
+        `${cleanMovieTitle} (${ep.sourceTimeRange})`,
+        w / 2,
+        by + bh * 0.76,
+        bw * 0.92
+      );
+    }
+
+    // 4. Burned-in Bilingual Subtitles (Myanmar + English)
+    if (activeCue) {
+      const baseY = h * 0.85;
+      const mySize =
+        format === 'tiktok' ? Math.round(w * 0.048) : Math.round(h * 0.046);
+      const enSize =
+        format === 'tiktok' ? Math.round(w * 0.036) : Math.round(h * 0.034);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      if (activeCue.textMy) {
+        ctx.font = `700 ${mySize}px "Padauk", sans-serif`;
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = 'rgba(0,0,0,0.95)';
+        ctx.strokeText(
+          activeCue.textMy,
+          w / 2,
+          baseY - enSize * 0.9,
+          w * 0.92
+        );
+        ctx.fillStyle = '#FBBF24';
+        ctx.fillText(activeCue.textMy, w / 2, baseY - enSize * 0.9, w * 0.92);
+      }
+
+      if (activeCue.textEn) {
+        ctx.font = `600 ${enSize}px "Plus Jakarta Sans", sans-serif`;
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(0,0,0,0.95)';
+        ctx.strokeText(activeCue.textEn, w / 2, baseY + mySize * 0.7, w * 0.92);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(activeCue.textEn, w / 2, baseY + mySize * 0.7, w * 0.92);
+      }
+    }
+
+    ctx.restore();
+  };
+
+  // Repaint Live Episode Video Player canvas whenever time, episode, format, or video frame updates
+  useEffect(() => {
+    const canvas = livePlayerCanvasRef.current;
+    if (!canvas || !activeLiveEpisode) return;
+    renderEpisodeCompositeFrame(
+      canvas,
+      activeLiveEpisode,
+      liveEpisodeTimeSec,
+      liveAspectFormat,
+      livePlayerVideoRef.current
+    );
+  }, [
+    activeLiveEpisode,
+    liveEpisodeTimeSec,
+    liveAspectFormat,
+    customVideoUrl,
+    playerReadyTick,
+    project.colorLut,
+    project.copyrightShield,
+    cleanMovieTitle,
   ]);
 
   // Draw auto video cover (uses episode's captured movie frame when available, live video frame, or cinema still)
@@ -450,7 +862,64 @@ export const AutoEpisodeFactoryPanel: React.FC<
     setPartsInputText(String(safeCount));
   };
 
-  // Change cut duration per episode (e.g., 1m, 2m, 3m, 5m, 10m) and automatically re-slice when a video is loaded
+  // Select and play any episode right inside the Live Episode Player on this tab
+  const handleSelectAndPlayEpisodeHere = (
+    ep: EpisodePart,
+    format?: 'tiktok' | 'youtube',
+    autoPlay = true
+  ) => {
+    setPlayingPartNumber(ep.partNumber);
+    if (format) setLiveAspectFormat(format);
+    setLiveEpisodeTimeSec(0);
+    setIsLivePlaying(autoPlay);
+    onUpdateProjectEpisodesAndLoadPart(
+      episodes,
+      ep,
+      format === 'tiktok' ? '9:16' : format === 'youtube' ? '16:9' : undefined,
+      false
+    );
+    livePlayerSectionRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'nearest',
+    });
+  };
+
+  // Apply a manual movie duration in seconds (e.g. 1 hr = 3600s -> 20 parts of 3m)
+  const handleApplyManualMovieDurationSec = (newTotalSec: number) => {
+    const safeSec = Math.max(60, Math.round(newTotalSec));
+    setManualHoursInput(Math.floor(safeSec / 3600));
+    setManualMinutesInput(Math.floor((safeSec % 3600) / 60));
+    episodeFrameSnapshotsRef.current = {};
+
+    const calculatedParts = calculateAutoPartCount(safeSec, partDurationMin);
+    updateCustomPartsCount(calculatedParts);
+
+    if (onManualSetVideoDuration) {
+      onManualSetVideoDuration(safeSec, partDurationMin);
+    } else {
+      const activeTitle = movieTitleInput.trim() || cleanMovieTitle;
+      const nextEpisodes = buildEpisodePartsForMovie({
+        movieTitle: activeTitle,
+        partDurationMin,
+        sourceVideoDurationSec: safeSec,
+        overridePartCount: calculatedParts,
+      });
+      onUpdateProjectEpisodesAndLoadPart(
+        nextEpisodes,
+        nextEpisodes[0],
+        undefined,
+        false
+      );
+    }
+
+    setPlayingPartNumber(1);
+    setLiveEpisodeTimeSec(0);
+    setStatusMessage(
+      `ရုပ်ရှင် စုစုပေါင်းကြာချိန် ${formatDurationHumanMy(safeSec)} အပေါ်မူတည်၍ တစ်ပိုင်းလျှင် (${toMyanmarNumber(partDurationMin)}) မိနစ်စီဖြင့် စုစုပေါင်း အပိုင်း (${toMyanmarNumber(calculatedParts)}) ပိုင်း [အပိုင်း (၁) မှ အပိုင်း (${toMyanmarNumber(calculatedParts)}) အထိ] အလိုအလျောက် ဖြတ်တောက်ပေးပြီးပါပြီ!`
+    );
+  };
+
+  // Change cut duration per episode (e.g., 1m, 2m, 3m, 5m, 10m) and automatically re-slice
   const handleChangePartDuration = (newMin: number) => {
     const safeMin = Math.max(1, Math.min(120, Math.round(newMin || 3)));
     setPartDurationMin(safeMin);
@@ -491,11 +960,11 @@ export const AutoEpisodeFactoryPanel: React.FC<
 
   // Auto-calculate and slice exact parts based on uploaded movie duration & partDurationMin
   const handleAutoSliceByVideoDuration = () => {
-    const targetCount = calculateAutoPartCount(
-      effectiveVideoDuration,
-      partDurationMin
-    );
-    handleInstantApplyCustomPartCount(targetCount);
+    const baseSec =
+      effectiveVideoDuration > 0
+        ? effectiveVideoDuration
+        : manualHoursInput * 3600 + manualMinutesInput * 60 || 3600;
+    handleApplyManualMovieDurationSec(baseSec);
   };
 
   // Instant resizing of episode list to any user-specified count (stays on Auto 3-Min Parts tab!)
@@ -517,7 +986,10 @@ export const AutoEpisodeFactoryPanel: React.FC<
     const nextEpisodes = buildEpisodePartsForMovie({
       movieTitle: activeTitle,
       partDurationMin,
-      sourceVideoDurationSec: effectiveVideoDuration,
+      sourceVideoDurationSec:
+        effectiveVideoDuration > 0
+          ? effectiveVideoDuration
+          : desiredCount * partDurationMin * 60,
       overridePartCount: desiredCount,
     });
 
@@ -583,17 +1055,49 @@ export const AutoEpisodeFactoryPanel: React.FC<
     );
   };
 
+  // Update a subtitle cue inside an episode inline
+  const handleUpdateEpisodeSubtitleText = (
+    partNum: number,
+    cueIndex: number,
+    lang: 'textMy' | 'textEn',
+    value: string
+  ) => {
+    const updated = episodes.map((ep) => {
+      if (ep.partNumber !== partNum) return ep;
+      const nextSubs = ep.subtitles.map((c, idx) =>
+        idx === cueIndex ? { ...c, [lang]: value } : c
+      );
+      return { ...ep, subtitles: nextSubs };
+    });
+    const currentSelected =
+      updated.find((e) => e.partNumber === project.activePartNumber) ||
+      updated[0];
+    onUpdateProjectEpisodesAndLoadPart(
+      updated,
+      currentSelected,
+      undefined,
+      false
+    );
+  };
+
   // 1-Click Auto-Cut All Parts (calculates true count for 1hr+ movies & stays on this tab!)
   const handleRunAllInOneAutoCutPipeline = async () => {
+    const manualEnteredSec =
+      manualHoursInput * 3600 + manualMinutesInput * 60;
+    const baseMovieSec =
+      effectiveVideoDuration > 0
+        ? effectiveVideoDuration
+        : manualEnteredSec > 0
+          ? manualEnteredSec
+          : 3600;
+
+    const trueAutoCount = calculateAutoPartCount(baseMovieSec, partDurationMin);
     const parsedInput = Math.floor(
-      Number(partsInputText) || totalPartsCount || 4
+      Number(partsInputText) || totalPartsCount || 20
     );
-    // If a real 1hr+ video is loaded and the input box still says 4, automatically use the true calculated count!
     const desiredCount =
-      effectiveVideoDuration > 0 &&
-      parsedInput <= 4 &&
-      autoCalculatedParts > 4
-        ? autoCalculatedParts
+      parsedInput <= 4 && trueAutoCount > 4
+        ? trueAutoCount
         : Math.max(1, parsedInput);
 
     updateCustomPartsCount(desiredCount);
@@ -640,7 +1144,7 @@ export const AutoEpisodeFactoryPanel: React.FC<
     const builtEpisodes = buildEpisodePartsForMovie({
       movieTitle: activeTitle,
       partDurationMin,
-      sourceVideoDurationSec: effectiveVideoDuration,
+      sourceVideoDurationSec: baseMovieSec,
       overridePartCount: desiredCount,
       aiRawOverrides: rawList,
     });
@@ -651,12 +1155,10 @@ export const AutoEpisodeFactoryPanel: React.FC<
       undefined,
       false
     );
+    setPlayingPartNumber(1);
+    setLiveEpisodeTimeSec(0);
     setStatusMessage(
-      `All-in-One Auto-Cut Complete: "${activeTitle}" ${
-        effectiveVideoDuration > 0
-          ? `[စုစုပေါင်းကြာချိန် ${formatDurationHumanMy(effectiveVideoDuration)}] `
-          : ''
-      }ကို တစ်ပိုင်းလျှင် ${toMyanmarNumber(partDurationMin)} မိနစ်စီဖြင့် စုစုပေါင်း (${toMyanmarNumber(builtEpisodes.length)}) ပိုင်း [အပိုင်း (၁) မှ အပိုင်း (${toMyanmarNumber(builtEpisodes.length)}) အထိ] Logo Watermark, MY+EN စာတန်းထိုး, Copyright Shield နှင့် Auto Video Cover များပါ တစ်ခါတည်း ထုတ်ပေးပြီးပါပြီ!`
+      `All-in-One Auto-Cut Complete: "${activeTitle}" [စုစုပေါင်းကြာချိန် ${formatDurationHumanMy(baseMovieSec)}] ကို တစ်ပိုင်းလျှင် ${toMyanmarNumber(partDurationMin)} မိနစ်စီဖြင့် စုစုပေါင်း (${toMyanmarNumber(builtEpisodes.length)}) ပိုင်း [အပိုင်း (၁) မှ အပိုင်း (${toMyanmarNumber(builtEpisodes.length)}) အထိ] Logo Watermark, MY+EN စာတန်းထိုး, Copyright Shield နှင့် Auto Video Cover များပါ တစ်ခါတည်း ထုတ်ပေးပြီးပါပြီ!`
     );
     setIsRunningAllInOne(false);
   };
@@ -679,7 +1181,7 @@ export const AutoEpisodeFactoryPanel: React.FC<
     }, 'image/png');
   };
 
-  // Real Seek-Verified Episode Video Renderer for any Episode Part in TikTok 9:16 OR YouTube 16:9
+  // Real-Time Playable Video + Audio Cut Recorder for any Episode Part in TikTok 9:16 OR YouTube 16:9
   const handleRenderEpisodeVideo = async (
     ep: EpisodePart,
     format: 'tiktok' | 'youtube'
@@ -689,24 +1191,71 @@ export const AutoEpisodeFactoryPanel: React.FC<
     setRenderProgress(0);
     cancelRenderRef.current = false;
 
+    // Also switch the Live Episode Player to this episode & format so the user watches the live recording
+    setPlayingPartNumber(ep.partNumber);
+    setLiveAspectFormat(format);
+    setIsLivePlaying(false);
+
     try {
       const offscreen = document.createElement('canvas');
-      offscreen.width = format === 'tiktok' ? 1080 : 1920;
-      offscreen.height = format === 'tiktok' ? 1920 : 1080;
-      const ctx = offscreen.getContext('2d');
-      if (!ctx) throw new Error('Canvas context unavailable');
+      offscreen.width = format === 'tiktok' ? 720 : 1280;
+      offscreen.height = format === 'tiktok' ? 1280 : 720;
 
-      const activeLut =
-        COLOR_LUTS.find((l) => l.id === project.colorLut) || COLOR_LUTS[0];
-      const shield = project.copyrightShield || DEFAULT_COPYRIGHT_SHIELD;
+      const vid = livePlayerVideoRef.current;
+      const hasUploadedVid =
+        Boolean(customVideoUrl) &&
+        vid &&
+        vid.readyState >= 2 &&
+        vid.videoWidth > 0;
+      const vidTotalDur =
+        hasUploadedVid && vid.duration && Number.isFinite(vid.duration)
+          ? vid.duration
+          : effectiveVideoDuration || 180;
 
-      const stream = offscreen.captureStream(24);
-      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : 'video/webm';
-      const recorder = new MediaRecorder(stream, {
+      const sliceStart =
+        typeof ep.sourceStartSec === 'number'
+          ? ep.sourceStartSec
+          : (ep.partNumber - 1) * partDurationMin * 60;
+      const sliceEnd =
+        typeof ep.sourceEndSec === 'number'
+          ? Math.min(ep.sourceEndSec, vidTotalDur)
+          : Math.min(ep.partNumber * partDurationMin * 60, vidTotalDur);
+      const fullSliceDur = Math.max(10, sliceEnd - sliceStart);
+      const recordDurationSec = Math.min(exportClipLengthSec, fullSliceDur);
+
+      const canvasStream = offscreen.captureStream(30);
+
+      // Attach real audio track from the playing video element if supported by the browser
+      if (hasUploadedVid && vid) {
+        try {
+          const vidWithCapture = vid as HTMLVideoElement & {
+            captureStream?: () => MediaStream;
+            mozCaptureStream?: () => MediaStream;
+          };
+          const mediaStream =
+            vidWithCapture.captureStream?.() ||
+            vidWithCapture.mozCaptureStream?.();
+          if (mediaStream) {
+            mediaStream.getAudioTracks().forEach((track) => {
+              canvasStream.addTrack(track);
+            });
+          }
+        } catch {
+          // Audio capture fallback if cross-origin or unsupported
+        }
+      }
+
+      const mimeType = MediaRecorder.isTypeSupported(
+        'video/webm;codecs=vp9,opus'
+      )
+        ? 'video/webm;codecs=vp9,opus'
+        : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+          ? 'video/webm;codecs=vp8,opus'
+          : 'video/webm';
+
+      const recorder = new MediaRecorder(canvasStream, {
         mimeType,
-        videoBitsPerSecond: 14_000_000,
+        videoBitsPerSecond: 8_000_000,
       });
 
       const chunks: BlobPart[] = [];
@@ -718,215 +1267,81 @@ export const AutoEpisodeFactoryPanel: React.FC<
         recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
       });
 
-      recorder.start(100);
-
-      const vid = customVideoElRef.current;
-      const hasUploadedVid =
-        Boolean(customVideoUrl) &&
-        vid &&
-        vid.readyState >= 1 &&
-        vid.videoWidth > 0;
-      const vidTotalDur =
-        hasUploadedVid && vid.duration && Number.isFinite(vid.duration)
-          ? vid.duration
-          : effectiveVideoDuration || 180;
-
-      // Exact start & end seconds for this episode part inside the uploaded 1hr+ movie
-      const sliceStart =
-        typeof ep.sourceStartSec === 'number'
-          ? ep.sourceStartSec
-          : (ep.partNumber - 1) * partDurationMin * 60;
-      const sliceEnd =
-        typeof ep.sourceEndSec === 'number'
-          ? Math.min(ep.sourceEndSec, vidTotalDur)
-          : Math.min(ep.partNumber * partDurationMin * 60, vidTotalDur);
-      const sliceDur = Math.max(12, sliceEnd - sliceStart);
-
-      const epTimelineDur =
-        ep.scenes.length > 0
-          ? Math.max(...ep.scenes.map((s) => s.endSec), 12)
-          : sliceDur;
-
-      const totalSteps = 60;
-
-      for (let step = 0; step <= totalSteps; step++) {
-        if (cancelRenderRef.current) break;
-
-        const ratio = step / totalSteps;
-        const simTime = ratio * epTimelineDur;
-        const w = offscreen.width;
-        const h = offscreen.height;
-
-        if (hasUploadedVid && vid) {
-          const targetVidTime = Math.min(
-            sliceStart + ratio * sliceDur,
-            Math.max(0, vidTotalDur - 0.08)
-          );
-          await seekVideoElementTo(vid, targetVidTime, 400);
-        }
-
-        const activeScene =
-          ep.scenes.find(
-            (s) => simTime >= s.startSec && simTime <= s.endSec
-          ) || ep.scenes[0];
-        const activeCue =
-          ep.subtitles.find(
-            (c) => simTime >= c.startSec && simTime <= c.endSec
-          ) ||
-          ep.subtitles[
-            Math.min(
-              Math.floor(ratio * ep.subtitles.length),
-              Math.max(0, ep.subtitles.length - 1)
-            )
-          ];
-
-        ctx.clearRect(0, 0, w, h);
-        ctx.filter = `contrast(${activeLut.contrast + 0.05}) saturate(${activeLut.saturation}) hue-rotate(${activeLut.hueRotate + 6}deg)`;
-
-        ctx.save();
-        if (shield.horizontalMirror || activeScene?.mirrorFlip) {
-          ctx.translate(w, 0);
-          ctx.scale(-1, 1);
-        }
-
-        if (hasUploadedVid && vid && vid.videoWidth > 0) {
-          const vidRatio = vid.videoWidth / Math.max(vid.videoHeight, 1);
-          const targetRatio = w / h;
-          let baseW = w;
-          let baseH = h;
-          if (vidRatio > targetRatio) {
-            baseW = h * vidRatio;
-          } else {
-            baseH = w / vidRatio;
-          }
-          const scale = 1.07 + ratio * 0.04;
-          const dw = baseW * scale;
-          const dh = baseH * scale;
-          ctx.drawImage(vid, (w - dw) / 2, (h - dh) / 2, dw, dh);
-        } else {
-          const img = loadedImagesRef.current[activeScene?.visualKey || ep.visualKey];
-          if (img && img.complete && img.naturalWidth > 0) {
-            const imgRatio = img.naturalWidth / img.naturalHeight;
-            const targetRatio = w / h;
-            let baseW = w;
-            let baseH = h;
-            if (imgRatio > targetRatio) {
-              baseW = h * imgRatio;
-            } else {
-              baseH = w / imgRatio;
-            }
-            const scale = 1.08 + ratio * 0.08;
-            const dw = baseW * scale;
-            const dh = baseH * scale;
-            ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-          } else {
-            ctx.fillStyle = '#0F172A';
-            ctx.fillRect(0, 0, w, h);
-          }
-        }
-        ctx.restore();
-        ctx.filter = 'none';
-
-        // 1. Official Brand Logo Watermark in Top-Right
-        drawCineCutLogoWatermark(
-          ctx,
-          w,
-          logoImgRef.current,
-          shield.channelWatermark || 'CineCut'
-        );
-
-        // 2. Top-Left Clean Episode Part Badge ("အပိုင်း (၁)")
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.95)';
-        ctx.beginPath();
-        ctx.roundRect(28, 28, 195, 50, 10);
-        ctx.fill();
-        ctx.font = '700 23px "Padauk", "Outfit", sans-serif';
-        ctx.fillStyle = '#0B0F17';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(ep.partLabelMy, 28 + 97.5, 28 + 25);
-
-        // 3. Auto Opening Intro Slate during first 15% of clip
-        if (ratio <= 0.15) {
-          const bw = w * 0.84;
-          const bh = format === 'tiktok' ? 215 : 178;
-          const bx = (w - bw) / 2;
-          const by = h * 0.24;
-
-          ctx.fillStyle = 'rgba(11, 15, 23, 0.88)';
-          ctx.beginPath();
-          ctx.roundRect(bx, by, bw, bh, 14);
-          ctx.fill();
-
-          ctx.strokeStyle = '#F59E0B';
-          ctx.lineWidth = 3.5;
-          ctx.stroke();
-
-          ctx.font = '700 42px "Padauk", "Outfit", sans-serif';
-          ctx.fillStyle = '#FBBF24';
-          ctx.fillText(
-            `${ep.partLabelMy} — ${ep.episodeTitleMy}`,
-            w / 2,
-            by + bh * 0.4,
-            bw * 0.9
-          );
-
-          ctx.font = '600 22px "Plus Jakarta Sans", sans-serif';
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillText(
-            `${cleanMovieTitle} (${ep.sourceTimeRange})`,
-            w / 2,
-            by + bh * 0.76,
-            bw * 0.9
-          );
-        }
-
-        // 4. Bottom Contrast Scrim & Bilingual Subtitles (Myanmar + English)
-        const scrim = ctx.createLinearGradient(0, h * 0.62, 0, h);
-        scrim.addColorStop(0, 'rgba(0,0,0,0)');
-        scrim.addColorStop(1, 'rgba(0,0,0,0.88)');
-        ctx.fillStyle = scrim;
-        ctx.fillRect(0, h * 0.62, w, h * 0.38);
-
-        if (activeCue) {
-          const baseY = h * 0.85;
-          const mySize = format === 'tiktok' ? 44 : 42;
-          const enSize = format === 'tiktok' ? 32 : 30;
-
-          ctx.font = `700 ${mySize}px "Padauk", sans-serif`;
-          ctx.lineWidth = 6;
-          ctx.strokeStyle = 'rgba(0,0,0,0.95)';
-          ctx.strokeText(
-            activeCue.textMy,
-            w / 2,
-            baseY - enSize * 0.9,
-            w * 0.9
-          );
-          ctx.fillStyle = '#FBBF24';
-          ctx.fillText(activeCue.textMy, w / 2, baseY - enSize * 0.9, w * 0.9);
-
-          ctx.font = `600 ${enSize}px "Plus Jakarta Sans", sans-serif`;
-          ctx.lineWidth = 5;
-          ctx.strokeText(
-            activeCue.textEn,
-            w / 2,
-            baseY + mySize * 0.7,
-            w * 0.9
-          );
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillText(activeCue.textEn, w / 2, baseY + mySize * 0.7, w * 0.9);
-        }
-
-        setRenderProgress(Math.round(ratio * 100));
-        await new Promise((r) => setTimeout(r, 40));
+      if (hasUploadedVid && vid) {
+        const shield = project.copyrightShield || DEFAULT_COPYRIGHT_SHIELD;
+        await seekVideoElementTo(vid, sliceStart, 800);
+        vid.muted = isLiveMuted;
+        vid.playbackRate = shield.enabled ? shield.speedCadenceRamp : 1.0;
+        await vid.play().catch(() => {});
       }
 
+      recorder.start(100);
+      const startPerf = performance.now();
+
+      await new Promise<void>((resolve) => {
+        const pumpFrame = () => {
+          if (cancelRenderRef.current) {
+            resolve();
+            return;
+          }
+
+          let elapsedSec = (performance.now() - startPerf) / 1000;
+          if (hasUploadedVid && vid && !vid.paused) {
+            elapsedSec = Math.max(0, vid.currentTime - sliceStart);
+          }
+
+          setLiveEpisodeTimeSec(elapsedSec);
+          renderEpisodeCompositeFrame(
+            offscreen,
+            ep,
+            elapsedSec,
+            format,
+            hasUploadedVid ? vid : null
+          );
+          if (livePlayerCanvasRef.current) {
+            renderEpisodeCompositeFrame(
+              livePlayerCanvasRef.current,
+              ep,
+              elapsedSec,
+              format,
+              hasUploadedVid ? vid : null
+            );
+          }
+
+          const pct = Math.min(
+            99,
+            Math.round((elapsedSec / Math.max(1, recordDurationSec)) * 100)
+          );
+          setRenderProgress(pct);
+
+          if (
+            elapsedSec >= recordDurationSec ||
+            (hasUploadedVid && vid && vid.currentTime >= sliceEnd - 0.08)
+          ) {
+            resolve();
+            return;
+          }
+
+          requestAnimationFrame(pumpFrame);
+        };
+
+        requestAnimationFrame(pumpFrame);
+      });
+
+      if (hasUploadedVid && vid) {
+        vid.pause();
+      }
+
+      setRenderProgress(100);
       recorder.stop();
       const videoBlob = await donePromise;
       triggerFileDownload(
         `Part_${ep.partNumber}_${format === 'tiktok' ? 'TikTok_9x16' : 'YouTube_16x9'}.webm`,
         videoBlob,
         'video/webm'
+      );
+      setStatusMessage(
+        `${ep.partLabelMy} (${ep.sourceTimeRange}) ၏ ${format === 'tiktok' ? 'TikTok (9:16)' : 'YouTube (16:9)'} Cut Video ဖိုင်ကို အသံ + မြန်မာ/English စာတန်းထိုး + Logo Watermark အပြည့်အစုံဖြင့် Download ဆွဲပေးပြီးပါပြီ!`
       );
     } catch (err) {
       console.error('Episode export error:', err);
@@ -937,31 +1352,46 @@ export const AutoEpisodeFactoryPanel: React.FC<
 
   return (
     <div className="space-y-6">
-      {/* Hidden Video Decoder for Custom Uploaded Video */}
+      {/* Offscreen Video Decoders (NEVER display:none so hardware frame decoding stays active in Chrome/Safari) */}
       {customVideoUrl && (
-        <video
-          ref={customVideoElRef}
-          src={customVideoUrl}
-          className="hidden"
-          preload="auto"
-          playsInline
-          muted
-          onLoadedMetadata={(e) => {
-            const v = e.currentTarget;
-            if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
-              onDetectedVideoDuration?.(v.duration);
-            }
-          }}
-          onDurationChange={(e) => {
-            const v = e.currentTarget;
-            if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
-              onDetectedVideoDuration?.(v.duration);
-            }
-          }}
-          onLoadedData={() => {
-            drawAllVisibleEpisodeCovers();
-          }}
-        />
+        <>
+          <video
+            ref={customVideoElRef}
+            src={customVideoUrl}
+            className="fixed -left-[9999px] top-0 w-4 h-4 opacity-0 pointer-events-none"
+            preload="auto"
+            playsInline
+            muted
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
+                onDetectedVideoDuration?.(v.duration);
+                setPlayerReadyTick((t) => t + 1);
+              }
+            }}
+            onDurationChange={(e) => {
+              const v = e.currentTarget;
+              if (v.duration && Number.isFinite(v.duration) && v.duration > 0) {
+                onDetectedVideoDuration?.(v.duration);
+              }
+            }}
+            onLoadedData={() => {
+              setPlayerReadyTick((t) => t + 1);
+              drawAllVisibleEpisodeCovers();
+            }}
+          />
+          <video
+            ref={livePlayerVideoRef}
+            src={customVideoUrl}
+            className="fixed -left-[9999px] top-6 w-4 h-4 opacity-0 pointer-events-none"
+            preload="auto"
+            playsInline
+            onLoadedData={() => setPlayerReadyTick((t) => t + 1)}
+            onCanPlay={() => setPlayerReadyTick((t) => t + 1)}
+            onSeeked={() => setPlayerReadyTick((t) => t + 1)}
+            onTimeUpdate={() => setPlayerReadyTick((t) => t + 1)}
+          />
+        </>
       )}
 
       {/* Top All-in-One Master Control Card + Direct Video File Importer */}
@@ -975,20 +1405,22 @@ export const AutoEpisodeFactoryPanel: React.FC<
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-300">
-                Video အရှည်အတိုင်း ၃ မိနစ်စီ အပိုင်းအားလုံး အလိုအလျောက်
-                တွက်ချက်ဖြတ်တောက်ပေးသည်
+                Video အရှည်အတိုင်း ၃ မိနစ်စီ အပိုင်း ၂၀ မှ ၄၀+ အလိုအလျောက်
+                ဖြတ်တောက်ပေးသည်
               </span>
             </div>
             <h2 className="text-xl font-bold text-white font-display tracking-tight">
-              ၁ နာရီ၊ ၂ နာရီကျော် ရုပ်ရှင်ကားကြီးများကို ၃ မိနစ်စီ (သို့မဟုတ်
-              စိတ်ကြိုက်မိနစ်) အပိုင်းအားလုံး အလိုအလျောက် ဖြတ်တောက်သည့်စနစ်
+              ၁ နာရီ၊ ၂ နာရီကျော် ရုပ်ရှင်ကားကြီးများကို ၃ မိနစ်စီ အပိုင်း
+              (၂၀) မှ (၄၀)+ အလိုအလျောက် ဖြတ်တောက်ပြီး တိုက်ရိုက် ဖွင့်ကြည့် /
+              Download ထုတ်သည့်စနစ်
             </h2>
             <p className="text-xs text-slate-300 font-myanmar leading-relaxed">
               ရုပ်ရှင် Video ဖိုင်ထည့်လိုက်သည်နှင့် Video ၏ စုစုပေါင်းကြာချိန်
-              (ဥပမာ ၁ နာရီ = မိနစ် ၆၀ ဆိုလျှင် ၃ မိနစ်စီ{' '}
-              <strong>အပိုင်း ၂၀ ပိုင်း</strong>၊ ၁ နာရီခွဲ ဆိုလျှင်{' '}
-              <strong>အပိုင်း ၃၀ ပိုင်း</strong>) ကို အလိုအလျောက် တွက်ချက်၍{' '}
-              <strong>အပိုင်း (၁) မှ အဆုံးအထိ</strong> တစ်ခါတည်း ပိုင်းဖြတ်ပေးပါသည်။
+              (ဥပမာ ၁ နာရီ = <strong>အပိုင်း ၂၀ ပိုင်း</strong>၊ ၁ နာရီ ၁၅ မိနစ်
+              = <strong>အပိုင်း ၂၅ ပိုင်း</strong>၊ ၁ နာရီခွဲ ={' '}
+              <strong>အပိုင်း ၃၀ ပိုင်း</strong>) ကို အလိုအလျောက် ပိုင်းဖြတ်ပေးပြီး
+              အောက်ရှိ <strong>Live Episode Video Player</strong> တွင်
+              တစ်ပိုင်းချင်းစီ အသံနှင့်တကွ ချက်ချင်း ဖွင့်ကြည့်နိုင်ပါသည်။
             </p>
           </div>
 
@@ -1002,17 +1434,23 @@ export const AutoEpisodeFactoryPanel: React.FC<
               Video အသစ် ရွေးထည့်ရန်
             </button>
 
-            {effectiveVideoDuration > 0 && (
-              <button
-                type="button"
-                onClick={handleAutoSliceByVideoDuration}
-                className="inline-flex items-center gap-1.5 px-4 py-3.5 text-xs font-bold bg-sky-500 text-slate-950 rounded-xl hover:bg-sky-400 transition-colors shadow-lg whitespace-nowrap shrink-0 font-myanmar"
-              >
-                <Clock className="w-4 h-4" />
-                Video အရှည်အတိုင်း ({toMyanmarNumber(autoCalculatedParts)}) ပိုင်း
-                Auto ဖြတ်မည်
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleAutoSliceByVideoDuration}
+              className="inline-flex items-center gap-1.5 px-4 py-3.5 text-xs font-bold bg-sky-500 text-slate-950 rounded-xl hover:bg-sky-400 transition-colors shadow-lg whitespace-nowrap shrink-0 font-myanmar"
+            >
+              <Clock className="w-4 h-4" />
+              Video အရှည်အတိုင်း (
+              {toMyanmarNumber(
+                effectiveVideoDuration > 0
+                  ? autoCalculatedParts
+                  : calculateAutoPartCount(
+                      manualHoursInput * 3600 + manualMinutesInput * 60 || 3600,
+                      partDurationMin
+                    )
+              )}
+              ) ပိုင်း Auto ဖြတ်မည်
+            </button>
 
             <button
               type="button"
@@ -1028,9 +1466,7 @@ export const AutoEpisodeFactoryPanel: React.FC<
               {isRunningAllInOne
                 ? `Auto-Cutting ${episodes.length} Parts...`
                 : `1-Click Auto-Cut All (${
-                    effectiveVideoDuration > 0 &&
-                    totalPartsCount <= 4 &&
-                    autoCalculatedParts > 4
+                    totalPartsCount <= 4 && autoCalculatedParts > 4
                       ? autoCalculatedParts
                       : totalPartsCount
                   }) Parts`}
@@ -1038,7 +1474,7 @@ export const AutoEpisodeFactoryPanel: React.FC<
           </div>
         </div>
 
-        {/* Dedicated Video File Dropzone / Live Duration & Auto-Part Math Breakdown */}
+        {/* Dedicated Video File Dropzone */}
         <input
           ref={uploadInputRef}
           type="file"
@@ -1093,31 +1529,25 @@ export const AutoEpisodeFactoryPanel: React.FC<
                     <span className="text-xs font-bold text-emerald-300">
                       ထည့်သွင်းထားသော Video: {customVideoName}
                     </span>
-                    {effectiveVideoDuration > 0 ? (
-                      <>
-                        <span className="px-2.5 py-0.5 text-xs font-mono font-bold bg-slate-900 border border-amber-500/50 text-amber-300 rounded">
-                          စုစုပေါင်းကြာချိန်:{' '}
-                          {formatDurationHumanMy(effectiveVideoDuration)}
-                        </span>
-                        <span className="px-2.5 py-0.5 text-xs font-myanmar font-bold bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 rounded">
-                          {toMyanmarNumber(partDurationMin)} မိနစ်စီ × စုစုပေါင်း (
-                          {toMyanmarNumber(episodes.length)}) ပိုင်း ဖြတ်ထားပြီး
-                        </span>
-                      </>
-                    ) : (
-                      <span className="px-2 py-0.5 text-xs font-myanmar bg-amber-500/20 text-amber-300 rounded">
-                        Video အရှည်ကို ဖတ်ရှုနေပါသည်...
-                      </span>
-                    )}
+                    <span className="px-2.5 py-0.5 text-xs font-mono font-bold bg-slate-900 border border-amber-500/50 text-amber-300 rounded">
+                      စုစုပေါင်းကြာချိန်:{' '}
+                      {formatDurationHumanMy(
+                        effectiveVideoDuration || 3600
+                      )}
+                    </span>
+                    <span className="px-2.5 py-0.5 text-xs font-myanmar font-bold bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 rounded">
+                      {toMyanmarNumber(partDurationMin)} မိနစ်စီ × စုစုပေါင်း (
+                      {toMyanmarNumber(episodes.length)}) ပိုင်း ဖြတ်ထားပြီး
+                    </span>
                   </div>
                   <p className="text-xs text-slate-300 font-myanmar">
-                    အောက်တွင် <strong>အပိုင်း (၁)</strong> မှ{' '}
+                    အောက်ရှိ <strong>Live Episode Video Player</strong> တွင်{' '}
+                    <strong>အပိုင်း (၁)</strong> မှ{' '}
                     <strong>
                       အပိုင်း ({toMyanmarNumber(episodes.length)})
                     </strong>{' '}
-                    အထိ တစ်ပိုင်းချင်းစီအတွက် Preview ကြည့်ရှုခြင်း၊ စာတန်းထိုးပြင်ခြင်း၊
-                    TikTok (9:16) / YouTube (16:9) Video နှင့် Cover ပုံများ
-                    Download ထုတ်ယူခြင်း ပြုလုပ်နိုင်ပါပြီ။
+                    အထိ တစ်ပိုင်းချင်းစီကို အသံနှင့်တကွ တိုက်ရိုက်ဖွင့်ကြည့်ခြင်းနှင့်
+                    Video Download ဆွဲခြင်း ပြုလုပ်နိုင်ပါပြီ။
                   </p>
                 </div>
               ) : (
@@ -1129,7 +1559,7 @@ export const AutoEpisodeFactoryPanel: React.FC<
                   <p className="text-[11px] text-slate-400 font-myanmar">
                     &ldquo;Video အသစ် ရွေးထည့်ရန်&rdquo; ခလုတ်ကိုနှိပ်ပါ
                     (သို့မဟုတ်) Video ဖိုင်ကို ဒီအကွက်ထဲသို့ ဆွဲထည့်လိုက်သည်နှင့်
-                    ၃ မိနစ်စီ အပိုင်းအားလုံး အလိုအလျောက် တွက်ချက်ဖြတ်တောက်ပေးပါမည်
+                    ၃ မိနစ်စီ အပိုင်း ၂၀ မှ ၄၀+ အလိုအလျောက် ဖြတ်တောက်ပေးပါမည်
                   </p>
                 </div>
               )}
@@ -1162,7 +1592,86 @@ export const AutoEpisodeFactoryPanel: React.FC<
           </div>
         </div>
 
-        {/* Pipeline Configuration Strip — Movie Title, Cut Duration per Part (auto-recalculates parts!) & Custom Part Count */}
+        {/* Movie Total Length Quick Selector & Manual Hours/Minutes Override Bar */}
+        <div className="p-3.5 rounded-xl bg-[#0B0F17]/90 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-myanmar">
+            <Clock className="w-4 h-4 text-amber-400" />
+            <span className="text-slate-200 font-semibold">
+              ရုပ်ရှင် စုစုပေါင်းကြာချိန် သတ်မှတ်ရန် (1-Click Movie Duration → Auto
+              3-Min Parts):
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              { label: '45 မိနစ် (15 ပိုင်း)', sec: 45 * 60 },
+              { label: '1 နာရီ (20 ပိုင်း)', sec: 60 * 60 },
+              { label: '1 နာရီ 15 မိနစ် (25 ပိုင်း)', sec: 75 * 60 },
+              { label: '1 နာရီခွဲ (30 ပိုင်း)', sec: 90 * 60 },
+              { label: '2 နာရီ (40 ပိုင်း)', sec: 120 * 60 },
+            ].map((preset) => {
+              const isSelectedDur =
+                Math.abs((effectiveVideoDuration || 0) - preset.sec) < 90;
+              return (
+                <button
+                  key={preset.sec}
+                  type="button"
+                  onClick={() => handleApplyManualMovieDurationSec(preset.sec)}
+                  className={`px-2.5 py-1.5 text-xs font-myanmar rounded-lg border transition-colors ${
+                    isSelectedDur
+                      ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                      : 'bg-[#111726] text-slate-300 border-slate-700 hover:border-amber-500/60 hover:text-white'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+
+            <div className="flex items-center gap-1.5 pl-2 border-l border-slate-800 text-xs">
+              <input
+                type="number"
+                min={0}
+                max={10}
+                value={manualHoursInput}
+                onChange={(e) =>
+                  setManualHoursInput(Math.max(0, Number(e.target.value) || 0))
+                }
+                className="w-12 bg-[#111726] border border-slate-700 rounded px-2 py-1 text-center font-mono text-amber-300 font-bold"
+              />
+              <span className="text-slate-400 font-myanmar">နာရီ</span>
+              <input
+                type="number"
+                min={0}
+                max={59}
+                value={manualMinutesInput}
+                onChange={(e) =>
+                  setManualMinutesInput(
+                    Math.max(0, Math.min(59, Number(e.target.value) || 0))
+                  )
+                }
+                className="w-14 bg-[#111726] border border-slate-700 rounded px-2 py-1 text-center font-mono text-amber-300 font-bold"
+              />
+              <span className="text-slate-400 font-myanmar">မိနစ်</span>
+              <button
+                type="button"
+                onClick={() =>
+                  handleApplyManualMovieDurationSec(
+                    Math.max(
+                      60,
+                      manualHoursInput * 3600 + manualMinutesInput * 60
+                    )
+                  )
+                }
+                className="px-2.5 py-1 text-xs font-bold bg-emerald-500 text-slate-950 rounded-lg hover:bg-emerald-400 font-myanmar"
+              >
+                အတည်ပြု၍ ဖြတ်မည်
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Pipeline Configuration Strip — Movie Title, Cut Duration per Part & Custom Part Count */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-4 pt-3 border-t border-slate-800/80">
           {/* Movie Title Input */}
           <div className="md:col-span-3">
@@ -1181,7 +1690,7 @@ export const AutoEpisodeFactoryPanel: React.FC<
             />
           </div>
 
-          {/* Cut Duration per Part (Custom Minutes) — Changing this automatically recalculates part count for 1hr+ videos */}
+          {/* Cut Duration per Part (Custom Minutes) */}
           <div className="md:col-span-3">
             <label className="block text-xs text-slate-300 mb-1.5 font-myanmar">
               တစ်ပိုင်းစီ၏ ကြာချိန် (မိနစ်) — ပြောင်းလျှင် အပိုင်းအရေအတွက် Auto
@@ -1281,7 +1790,7 @@ export const AutoEpisodeFactoryPanel: React.FC<
                 ({toMyanmarNumber(totalPartsCount)}) ပိုင်း ဖြတ်မည်
               </button>
 
-              {[10, 20, 25, 30, 40, 50].map((presetCount) => (
+              {[15, 20, 25, 30, 40, 50].map((presetCount) => (
                 <button
                   key={presetCount}
                   type="button"
@@ -1321,12 +1830,367 @@ export const AutoEpisodeFactoryPanel: React.FC<
         )}
       </div>
 
+      {/* LIVE PLAYABLE EPISODE VIDEO PLAYER & REAL-TIME CUT RECORDER */}
+      {activeLiveEpisode && (
+        <div
+          ref={livePlayerSectionRef}
+          className="bg-[#111726] border-2 border-amber-500/70 rounded-xl overflow-hidden shadow-2xl"
+        >
+          {/* Player Top Bar */}
+          <div className="px-5 py-3 bg-[#0D1320] border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-500 text-slate-950 font-bold text-xs font-myanmar">
+                <Play className="w-3.5 h-3.5 fill-current" />
+                Live Episode Player: {activeLiveEpisode.partLabelMy}
+              </span>
+              <span className="text-xs font-bold text-white font-myanmar">
+                {activeLiveEpisode.episodeTitleMy}
+              </span>
+              <span className="px-2.5 py-0.5 rounded bg-slate-900 border border-amber-500/40 text-amber-300 text-xs font-mono">
+                Movie Slice: {activeLiveEpisode.sourceTimeRange}
+              </span>
+              <span className="text-xs text-emerald-400 font-myanmar">
+                (စုစုပေါင်း {toMyanmarNumber(episodes.length)} ပိုင်းအနက် အပိုင်း{' '}
+                {toMyanmarNumber(activeLiveEpisode.partNumber)})
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={activeLiveEpisode.partNumber <= 1}
+                onClick={() => {
+                  const prevEp = episodes.find(
+                    (e) => e.partNumber === activeLiveEpisode.partNumber - 1
+                  );
+                  if (prevEp) handleSelectAndPlayEpisodeHere(prevEp);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-myanmar bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 rounded-lg border border-slate-700"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                ယခင်အပိုင်း
+              </button>
+
+              <button
+                type="button"
+                disabled={activeLiveEpisode.partNumber >= episodes.length}
+                onClick={() => {
+                  const nextEp = episodes.find(
+                    (e) => e.partNumber === activeLiveEpisode.partNumber + 1
+                  );
+                  if (nextEp) handleSelectAndPlayEpisodeHere(nextEp);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-myanmar bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 rounded-lg border border-slate-700"
+              >
+                နောက်အပိုင်း
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="flex items-center bg-[#0B0F17] p-0.5 rounded-lg border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setLiveAspectFormat('tiktok')}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors ${
+                    liveAspectFormat === 'tiktok'
+                      ? 'bg-emerald-500 text-slate-950 font-bold'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  TikTok (9:16)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLiveAspectFormat('youtube')}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors ${
+                    liveAspectFormat === 'youtube'
+                      ? 'bg-amber-500 text-slate-950 font-bold'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  YouTube (16:9)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Player Body: Left Live Video Canvas + Right Quick Episode Switcher & Export Controls */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 p-5 items-start">
+            {/* Left 7 Cols: Live Playable Video Canvas + Transport Controls */}
+            <div className="lg:col-span-7 space-y-3">
+              <div className="bg-[#05070B] rounded-xl border border-slate-800 p-3 flex items-center justify-center min-h-[280px] sm:min-h-[340px]">
+                <div
+                  className={`relative w-full overflow-hidden rounded-lg border border-slate-800 shadow-2xl ${
+                    liveAspectFormat === 'tiktok'
+                      ? 'max-w-[230px] aspect-[9/16]'
+                      : 'max-w-[680px] aspect-video'
+                  }`}
+                >
+                  <canvas
+                    ref={livePlayerCanvasRef}
+                    width={liveAspectFormat === 'tiktok' ? 720 : 1280}
+                    height={liveAspectFormat === 'tiktok' ? 1280 : 720}
+                    onClick={() => setIsLivePlaying(!isLivePlaying)}
+                    className="w-full h-full object-contain bg-black block cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              {/* Transport Scrubber Bar */}
+              <div className="p-3 rounded-xl bg-[#0D1320] border border-slate-800 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsLivePlaying(!isLivePlaying)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 font-bold text-xs font-myanmar shrink-0"
+                >
+                  {isLivePlaying ? (
+                    <>
+                      <Pause className="w-4 h-4 fill-current" />
+                      ခေတ္တရပ်မည်
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-4 h-4 fill-current" />
+                      {activeLiveEpisode.partLabelMy} ဖွင့်ကြည့်မည်
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLiveEpisodeTimeSec(0);
+                    if (livePlayerVideoRef.current && customVideoUrl) {
+                      try {
+                        livePlayerVideoRef.current.currentTime =
+                          activeLiveSliceStart;
+                      } catch {
+                        // ignore
+                      }
+                    }
+                  }}
+                  className="p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                  title="Restart Episode from 00:00"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsLiveMuted(!isLiveMuted)}
+                  className="p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                  title={isLiveMuted ? 'Unmute Audio' : 'Mute Audio'}
+                >
+                  {isLiveMuted ? (
+                    <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                </button>
+
+                <div className="flex-1 min-w-[140px] flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={0}
+                    max={activeLiveDurationSec}
+                    step={0.1}
+                    value={liveEpisodeTimeSec}
+                    onChange={(e) => {
+                      const nextSec = parseFloat(e.target.value);
+                      setLiveEpisodeTimeSec(nextSec);
+                      if (livePlayerVideoRef.current && customVideoUrl) {
+                        try {
+                          livePlayerVideoRef.current.currentTime =
+                            activeLiveSliceStart + nextSec;
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    }}
+                    className="w-full accent-amber-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+                  />
+                </div>
+
+                <div className="text-xs font-mono tabular-nums text-slate-300">
+                  <span className="text-amber-400 font-bold">
+                    {formatCinemaTimecode(liveEpisodeTimeSec)}
+                  </span>{' '}
+                  / {formatCinemaTimecode(activeLiveDurationSec)}
+                  <span className="ml-2 text-emerald-300 text-[11px]">
+                    (Movie:{' '}
+                    {formatCinemaTimecode(
+                      activeLiveSliceStart + liveEpisodeTimeSec,
+                      (effectiveVideoDuration || 3600) >= 3600
+                    )}
+                    )
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Right 5 Cols: Quick Episode Selector Matrix, Inline Subtitles & Real Video Cut Export */}
+            <div className="lg:col-span-5 space-y-4">
+              {/* Quick Episode Matrix Selector */}
+              <div className="p-3.5 rounded-xl bg-[#0D1320] border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-amber-300 font-myanmar">
+                    ဖွင့်ကြည့်လိုသော အပိုင်းကို နှိပ်ပါ (၁ မှ{' '}
+                    {toMyanmarNumber(episodes.length)} အထိ):
+                  </span>
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    {episodes.length} Parts
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                  {episodes.map((epItem) => {
+                    const isCurrent =
+                      epItem.partNumber === activeLiveEpisode.partNumber;
+                    return (
+                      <button
+                        key={epItem.partNumber}
+                        type="button"
+                        onClick={() => handleSelectAndPlayEpisodeHere(epItem)}
+                        className={`px-2.5 py-1 text-xs font-myanmar rounded-md border transition-colors ${
+                          isCurrent
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                            : 'bg-[#0B0F17] text-slate-300 border-slate-800 hover:border-amber-500/50 hover:text-white'
+                        }`}
+                      >
+                        {epItem.partLabelMy}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Editable Myanmar & English Subtitles for This Episode */}
+              <div className="p-3.5 rounded-xl bg-[#0D1320] border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-sky-300 font-myanmar flex items-center gap-1.5">
+                    <Languages className="w-3.5 h-3.5" />
+                    {activeLiveEpisode.partLabelMy} စာတန်းထိုးများ (တိုက်ရိုက်
+                    ပြင်ဆင်နိုင်သည်):
+                  </span>
+                </div>
+                <div className="space-y-2 max-h-36 overflow-y-auto pr-1">
+                  {activeLiveEpisode.subtitles.map((cue, cIdx) => (
+                    <div
+                      key={cue.id}
+                      className="p-2 rounded-lg bg-[#0B0F17] border border-slate-800/90 space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                        <span>
+                          {formatCinemaTimecode(cue.startSec)} –{' '}
+                          {formatCinemaTimecode(cue.endSec)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLiveEpisodeTimeSec(cue.startSec)}
+                          className="text-amber-400 hover:underline font-myanmar"
+                        >
+                          ဒီနေရာသို့ ခုန်မည်
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={cue.textMy}
+                        onChange={(e) =>
+                          handleUpdateEpisodeSubtitleText(
+                            activeLiveEpisode.partNumber,
+                            cIdx,
+                            'textMy',
+                            e.target.value
+                          )
+                        }
+                        className="w-full bg-[#111726] border border-slate-700 rounded px-2 py-1 text-xs text-amber-200 font-myanmar"
+                      />
+                      <input
+                        type="text"
+                        value={cue.textEn}
+                        onChange={(e) =>
+                          handleUpdateEpisodeSubtitleText(
+                            activeLiveEpisode.partNumber,
+                            cIdx,
+                            'textEn',
+                            e.target.value
+                          )
+                        }
+                        className="w-full bg-[#111726] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-300"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Direct Real-Time Episode Video + Audio Cut Exporter */}
+              <div className="p-3.5 rounded-xl bg-gradient-to-br from-[#141D33] to-[#0D1320] border border-amber-500/40 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-amber-300 font-myanmar">
+                    {activeLiveEpisode.partLabelMy} Video Download ထုတ်မည့်
+                    ကြာချိန်:
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {[
+                      { label: '15s စမ်းသပ်', sec: 15 },
+                      { label: '30s Short', sec: 30 },
+                      { label: '60s (1m)', sec: 60 },
+                      {
+                        label: `အပြည့် (${partDurationMin}m)`,
+                        sec: partDurationMin * 60,
+                      },
+                    ].map((opt) => (
+                      <button
+                        key={opt.sec}
+                        type="button"
+                        onClick={() => setExportClipLengthSec(opt.sec)}
+                        className={`px-2 py-1 text-[11px] font-myanmar rounded border transition-colors ${
+                          exportClipLengthSec === opt.sec
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                            : 'bg-[#0B0F17] text-slate-300 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={renderingKey !== null}
+                    onClick={() =>
+                      handleRenderEpisodeVideo(activeLiveEpisode, 'tiktok')
+                    }
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-bold bg-amber-500 text-slate-950 rounded-lg hover:bg-amber-400 disabled:opacity-50 font-myanmar shadow"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    TikTok (9:16) Video ထုတ်မည်
+                  </button>
+                  <button
+                    type="button"
+                    disabled={renderingKey !== null}
+                    onClick={() =>
+                      handleRenderEpisodeVideo(activeLiveEpisode, 'youtube')
+                    }
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-bold bg-emerald-500 text-slate-950 rounded-lg hover:bg-emerald-400 disabled:opacity-50 font-myanmar shadow"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    YouTube (16:9) Video ထုတ်မည်
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {renderingKey && (
-        <div className="bg-[#131B2E] border border-amber-500/60 rounded-xl p-4 space-y-2">
+        <div className="bg-[#131B2E] border-2 border-amber-500 rounded-xl p-4 space-y-2 shadow-2xl">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-amber-300 font-semibold font-myanmar">
-              ရွေးချယ်ထားသော အပိုင်း၏ Video ဖိုင်ကို Logo Watermark, Intro Slate
-              နှင့် မြန်မာ+English စာတန်းထိုးများဖြင့် ထုတ်လုပ်နေပါသည်...
+            <span className="text-amber-300 font-semibold font-myanmar flex items-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+              ရွေးချယ်ထားသော အပိုင်း၏ Video နှင့် အသံကို Logo Watermark, Intro
+              Slate, မြန်မာ+English စာတန်းထိုးများဖြင့် တိုက်ရိုက် ဖမ်းယူထုတ်လုပ်နေပါသည်...
             </span>
             <div className="flex items-center gap-3">
               <span className="font-mono tabular-nums text-amber-400 font-bold">
@@ -1337,13 +2201,13 @@ export const AutoEpisodeFactoryPanel: React.FC<
                 onClick={() => {
                   cancelRenderRef.current = true;
                 }}
-                className="px-2.5 py-1 text-xs font-semibold bg-emerald-500 text-slate-950 rounded-lg hover:bg-emerald-400"
+                className="px-3 py-1.5 text-xs font-bold bg-emerald-500 text-slate-950 rounded-lg hover:bg-emerald-400 font-myanmar shadow"
               >
-                ရသလောက် ချက်ချင်း သိမ်းဆည်းမည် (Save Now)
+                ရပ်ပြီး ယခုချက်ချင်း Download ဆွဲမည် (Stop & Save Now)
               </button>
             </div>
           </div>
-          <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+          <div className="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
             <div
               style={{ width: `${renderProgress}%` }}
               className="h-full bg-amber-500 transition-all duration-100"
@@ -1422,15 +2286,15 @@ export const AutoEpisodeFactoryPanel: React.FC<
       {/* Episode Parts Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         {visibleEpisodes.map((ep) => {
-          const isLoadedInMonitor =
-            project.activePartNumber === ep.partNumber;
+          const isPlayingInLivePlayer =
+            activeLiveEpisode?.partNumber === ep.partNumber;
           const isEditingThisPart = editingPartNumber === ep.partNumber;
 
           return (
             <div
               key={ep.partNumber}
               className={`bg-[#111726] border rounded-xl overflow-hidden flex flex-col justify-between transition-colors ${
-                isLoadedInMonitor
+                isPlayingInLivePlayer
                   ? 'border-amber-500 shadow-2xl'
                   : 'border-slate-800/90 hover:border-slate-700'
               }`}
@@ -1538,7 +2402,13 @@ export const AutoEpisodeFactoryPanel: React.FC<
                       Save 16:9 Cover
                     </button>
                   </div>
-                  <div className="rounded-lg overflow-hidden border border-slate-800 aspect-video bg-black">
+                  <div
+                    onClick={() =>
+                      handleSelectAndPlayEpisodeHere(ep, 'youtube', true)
+                    }
+                    className="rounded-lg overflow-hidden border border-slate-800 aspect-video bg-black cursor-pointer group relative"
+                    title={`Click to Play ${ep.partLabelMy} (16:9)`}
+                  >
                     <canvas
                       ref={(el) => {
                         coverCanvasRefs.current[`yt_${ep.partNumber}`] = el;
@@ -1562,7 +2432,13 @@ export const AutoEpisodeFactoryPanel: React.FC<
                       Save 9:16
                     </button>
                   </div>
-                  <div className="rounded-lg overflow-hidden border border-slate-800 aspect-[9/16] max-h-[195px] mx-auto bg-black">
+                  <div
+                    onClick={() =>
+                      handleSelectAndPlayEpisodeHere(ep, 'tiktok', true)
+                    }
+                    className="rounded-lg overflow-hidden border border-slate-800 aspect-[9/16] max-h-[195px] mx-auto bg-black cursor-pointer"
+                    title={`Click to Play ${ep.partLabelMy} (9:16)`}
+                  >
                     <canvas
                       ref={(el) => {
                         coverCanvasRefs.current[`tt_${ep.partNumber}`] = el;
@@ -1601,23 +2477,31 @@ export const AutoEpisodeFactoryPanel: React.FC<
               </div>
 
               <div className="px-5 py-3.5 bg-[#0D1320] border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
+                    type="button"
                     onClick={() =>
-                      onUpdateProjectEpisodesAndLoadPart(
-                        episodes,
-                        ep,
-                        '9:16',
-                        true
-                      )
+                      handleSelectAndPlayEpisodeHere(ep, 'tiktok', true)
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 rounded-lg hover:bg-emerald-500/25 transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-emerald-500 text-slate-950 rounded-lg hover:bg-emerald-400 transition-colors whitespace-nowrap font-myanmar"
                   >
                     <Play className="w-3 h-3 fill-current" />
-                    Preview TikTok (9:16)
+                    Play TikTok (9:16)
                   </button>
 
                   <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectAndPlayEpisodeHere(ep, 'youtube', true)
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-sky-500 text-slate-950 rounded-lg hover:bg-sky-400 transition-colors whitespace-nowrap font-myanmar"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    Play YouTube (16:9)
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() =>
                       onUpdateProjectEpisodesAndLoadPart(
                         episodes,
@@ -1626,10 +2510,11 @@ export const AutoEpisodeFactoryPanel: React.FC<
                         true
                       )
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/40 rounded-lg hover:bg-sky-500/25 transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 rounded-lg hover:text-white transition-colors whitespace-nowrap font-myanmar"
+                    title="Open in Timeline Editor"
                   >
                     <Film className="w-3 h-3" />
-                    Preview YouTube (16:9)
+                    Timeline
                   </button>
                 </div>
 

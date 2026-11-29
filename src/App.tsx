@@ -159,13 +159,27 @@ export default function App() {
           setProjects((prev) => {
             const map = new Map<string, RecutProjectData>();
             prev.forEach((p) => map.set(p.id, p));
-            stored.forEach((p) =>
+            stored.forEach((p) => {
+              const effectiveDur =
+                p.sourceVideoDurationSec && p.sourceVideoDurationSec > 720
+                  ? p.sourceVideoDurationSec
+                  : 3600;
+              const effectiveEpisodes =
+                p.episodes && p.episodes.length > 4
+                  ? p.episodes
+                  : buildEpisodePartsForMovie({
+                      movieTitle: p.title,
+                      partDurationMin: p.partDurationMin || 3,
+                      sourceVideoDurationSec: effectiveDur,
+                    });
               map.set(p.id, {
                 ...p,
                 isOfflineCached: true,
-                episodes: p.episodes || INITIAL_EPISODES,
-              })
-            );
+                partDurationMin: p.partDurationMin || 3,
+                sourceVideoDurationSec: effectiveDur,
+                episodes: effectiveEpisodes,
+              });
+            });
             return Array.from(map.values());
           });
         }
@@ -228,7 +242,13 @@ export default function App() {
               activePartNumber: 1,
               activePartLabelMy: 'အပိုင်း (၁)',
               activePartLabelEn: 'PART 01',
-              episodes: INITIAL_EPISODES,
+              partDurationMin: 3,
+              sourceVideoDurationSec: 3600,
+              episodes: buildEpisodePartsForMovie({
+                movieTitle: d.title || 'Movie Recut',
+                partDurationMin: 3,
+                sourceVideoDurationSec: 3600,
+              }),
             });
           } catch (err) {
             console.warn('Failed to parse cloud project JSON:', err);
@@ -252,9 +272,10 @@ export default function App() {
     return () => unsub();
   }, [isAuthReady, currentUser]);
 
-  // Playback RAF Loop (respects Copyright Shield speed cadence ramp)
+  // Playback RAF Loop (for synthetic scene stills or when no custom video is driving the clock)
   useEffect(() => {
     if (!isPlaying) return;
+    if (customVideoUrl && activeTab === 'studio') return;
     let lastTime = performance.now();
     let frameId: number;
     const speedFactor = shield.enabled ? shield.speedCadenceRamp : 1.0;
@@ -275,7 +296,14 @@ export default function App() {
 
     frameId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frameId);
-  }, [isPlaying, totalDuration, shield.enabled, shield.speedCadenceRamp]);
+  }, [
+    isPlaying,
+    totalDuration,
+    shield.enabled,
+    shield.speedCadenceRamp,
+    customVideoUrl,
+    activeTab,
+  ]);
 
   const updateActiveProject = (
     updater: (proj: RecutProjectData) => RecutProjectData
@@ -694,24 +722,45 @@ export default function App() {
         .replace(/[_-]+/g, ' ')
         .trim() || 'Uploaded Movie Recut';
 
+    // Immediately estimate duration from file size (or default to 1 hour = 3600s for full movie recuts)
+    // so the user immediately gets 20+ parts instead of being stuck on 4 parts while metadata probes
+    const sizeEstimatedSec =
+      file.size > 20 * 1024 * 1024
+        ? Math.max(3600, Math.min(14400, Math.round(file.size / (210 * 1024))))
+        : 3600;
+
     setCustomVideoUrl(url);
     setCustomVideoName(file.name);
-    setCustomVideoDuration(0);
     setCurrentTime(0);
     setIsPlaying(false);
 
-    showNotice(
-      `"${file.name}" ၏ စုစုပေါင်းကြာချိန် (Duration) ကို ဖတ်ရှုပြီး အပိုင်းများ အလိုအလျောက် တွက်ချက်ဖြတ်တောက်နေပါသည်...`
+    // Apply initial slice right away so the UI immediately reflects 20+ parts
+    applyVideoDurationAndSliceEpisodes(
+      sizeEstimatedSec,
+      cleanedTitle,
+      file.name
     );
 
-    // Probe real video duration without premature timeout lockout
+    // Probe real video duration by attaching an offscreen <video> element to the DOM and calling .load()
     const probeVideo = document.createElement('video');
     probeVideo.preload = 'metadata';
     probeVideo.muted = true;
     probeVideo.playsInline = true;
-    probeVideo.src = url;
+    probeVideo.style.cssText =
+      'position:fixed;left:-9999px;top:0;width:4px;height:4px;opacity:0;pointer-events:none;';
+    document.body.appendChild(probeVideo);
 
     let appliedRealDuration = false;
+
+    const cleanupProbe = () => {
+      try {
+        probeVideo.removeAttribute('src');
+        probeVideo.load();
+        probeVideo.remove();
+      } catch {
+        // ignore
+      }
+    };
 
     const tryApplyProbedDuration = () => {
       const dur = probeVideo.duration;
@@ -719,6 +768,7 @@ export default function App() {
         if (!appliedRealDuration) {
           appliedRealDuration = true;
           applyVideoDurationAndSliceEpisodes(dur, cleanedTitle, file.name);
+          cleanupProbe();
         }
       }
     };
@@ -726,13 +776,25 @@ export default function App() {
     probeVideo.onloadedmetadata = tryApplyProbedDuration;
     probeVideo.ondurationchange = tryApplyProbedDuration;
     probeVideo.onloadeddata = tryApplyProbedDuration;
+    probeVideo.oncanplay = tryApplyProbedDuration;
 
     probeVideo.onerror = () => {
-      if (!appliedRealDuration) {
-        appliedRealDuration = true;
-        applyVideoDurationAndSliceEpisodes(180, cleanedTitle, file.name);
-      }
+      cleanupProbe();
     };
+
+    probeVideo.src = url;
+    try {
+      probeVideo.load();
+    } catch {
+      // ignore
+    }
+
+    setTimeout(() => {
+      if (!appliedRealDuration) {
+        tryApplyProbedDuration();
+        cleanupProbe();
+      }
+    }, 8000);
   };
 
   const handleClearCustomVideo = () => {
@@ -1171,10 +1233,22 @@ export default function App() {
                   applyVideoDurationAndSliceEpisodes(dur);
                 }
               }}
+              onManualSetVideoDuration={(manualDurSec, customPartMin) => {
+                applyVideoDurationAndSliceEpisodes(
+                  manualDurSec,
+                  undefined,
+                  undefined,
+                  customPartMin
+                );
+              }}
               onChangePartDurationMin={(newMin) => {
-                if (customVideoDuration > 0) {
+                const baseDur =
+                  customVideoDuration > 0
+                    ? customVideoDuration
+                    : activeProject.sourceVideoDurationSec || 0;
+                if (baseDur > 0) {
                   applyVideoDurationAndSliceEpisodes(
-                    customVideoDuration,
+                    baseDur,
                     undefined,
                     undefined,
                     newMin
